@@ -113,6 +113,12 @@ describe.skipIf(SQLITE)('starting on a MongoDB database 0.4.0 left', () => {
     const switched = await call('/hats/switch', await login(b.email), { account: String(a.id), hat: 'member' })
     expect(switched.status).toBe(200)
     expect(String((await p.auth({ headers: new Headers({ Authorization: `JWT ${switched.token}` }) })).user?.id)).toBe(String(a.id))
+    // A site whose hats set no `hidden` keeps the old default: a linked switch that names no hat wears the narrowest.
+    const unnamed = await call('/hats/switch', await login(c.email), { account: String(a.id) })
+    expect(unnamed.status).toBe(200)
+    const asA = (await p.auth({ headers: new Headers({ Authorization: `JWT ${unnamed.token}` }) })).user as unknown as { id: string; _hats?: { hat: string | null } }
+    expect(String(asA.id)).toBe(String(a.id))
+    expect(asA._hats?.hat).toBe('member')
     expect((await call('/hats/unlink', await login(c.email), { account: String(c.id) })).status).toBe(200)
     await p.delete({ collection: 'users', id: b.id, overrideAccess: true })
     expect((await p.auth({ headers: new Headers({ Authorization: `JWT ${switched.token}` }) })).user).toBeNull()

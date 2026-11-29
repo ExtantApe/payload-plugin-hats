@@ -49,8 +49,21 @@ export const isSensitive = (h: MenuHat) => h.needsCode || h.sensitive === true
 /** Default order: as given, with sensitive hats after the others. Stable, so the site's own order holds inside each part. */
 export const defaultOrder = (hats: MenuHat[]) => [...hats.filter((h) => !isSensitive(h)), ...hats.filter(isSensitive)]
 
-/** The hat worn now: the menu's hat, or the account's full set (the last hat) for a plain sign-in. */
-export const currentHatOf = (menu: SignedInMenu): MenuHat | undefined => menu.hats.find((h) => h.id === menu.hat) ?? menu.hats.at(-1)
+/**
+ * The hat worn now: the menu's hat, else the hidden hat the server named in `wearing`, else the account's full set
+ * (the last hat) for a plain sign-in. A hidden hat worn now is never one of the rows.
+ */
+export const currentHatOf = (menu: SignedInMenu): MenuHat | undefined =>
+  menu.hats.find((h) => h.id === menu.hat) ?? (menu.wearing && menu.wearing.id === menu.hat ? { id: menu.wearing.id, label: menu.wearing.label, needsCode: false } : undefined) ?? menu.hats.at(-1)
+
+/**
+ * The groups the panel draws: all of them, except the current account's when it has no rows because the hat worn
+ * there is hidden and nothing else on it is offered. An empty group would be a labeled group with nothing to choose.
+ */
+export const shownGroups = (menu: SignedInMenu, groups: Group[]) => groups.filter((g) => g.hats.length > 0 || !(g.current && menu.wearing))
+
+/** Whether the hat worn now is one of the current account's rows (it isn't when the site hides it). */
+export const wornIsRow = (menu: SignedInMenu, current: MenuHat | undefined) => Boolean(current && menu.hats.some((h) => h.id === current.id))
 
 
 /** The groups, current account first, then linked accounts in the order the server gives. */
@@ -76,13 +89,14 @@ export function actionFor(group: Group, hat: MenuHat, current: MenuHat | undefin
 }
 
 /**
- * The narrowest hat on the current account, offered as "Back to …" when the hat worn is above it. Null when already
- * there or when the narrowest would itself ask for a code.
+ * The narrowest offered hat on the current account, offered as "Back to …" when the hat worn is above it. Null when
+ * already there, when the narrowest would itself ask for a code, or when the hat worn is hidden: the menu doesn't say
+ * where a hidden hat sits, so "back" could be a step up, and the rows are there to switch away.
  */
 export function backHat(menu: SignedInMenu): MenuHat | null {
   const first = menu.hats[0]
   const current = currentHatOf(menu)
-  if (!first || !current || first.id === current.id || first.needsCode) return null
+  if (!first || !current || first.id === current.id || first.needsCode || !wornIsRow(menu, current)) return null
   return first
 }
 

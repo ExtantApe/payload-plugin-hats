@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { defaultText, type MenuHat } from '../src/client/api.js'
 import { SwitcherView, type SwitcherViewProps } from '../src/client/HatSwitcher.js'
 import { HatsSwitchedNote } from '../src/client/SwitchedNote.js'
-import { actionFor, backHat, cleanCode, clip, currentHatOf, defaultOrder, dropNote, focusAfter, groupsOf, helpLine, NOTE_KEY, radioId, saveNote, takeNote, type SignedInMenu } from '../src/client/model.js'
+import { actionFor, backHat, cleanCode, clip, currentHatOf, defaultOrder, dropNote, focusAfter, groupsOf, helpLine, NOTE_KEY, radioId, saveNote, shownGroups, takeNote, type SignedInMenu } from '../src/client/model.js'
 import { css } from '../src/client/styles.js'
 
 const hat = (id: string, label: string, needsCode = false, sensitive = needsCode): MenuHat => ({ id, label, needsCode, sensitive })
@@ -129,6 +129,54 @@ describe('back to Member', () => {
   })
   it('is not offered when the narrowest hat would itself ask for a code', () => {
     expect(backHat(menu({ hats: [hat('curator', 'Curator', true), hat('all', 'All', true)], hat: 'all' }))).toBeNull()
+  })
+})
+
+describe('a hidden hat worn now', () => {
+  // The server leaves hidden hats out of `hats`, and names the worn one in `wearing` only when it's hidden.
+  const worn = (over: Partial<SignedInMenu> = {}) =>
+    menu({ hat: 'author', hats: [hat('member', 'Member'), hat('curator', 'Curator', true)], wearing: { id: 'author', label: 'Author' }, ...over })
+
+  it('is the current hat, from wearing, and never a row', () => {
+    const m = worn()
+    expect(currentHatOf(m)).toEqual({ id: 'author', label: 'Author', needsCode: false })
+    expect(groupsOf(m)[0]!.hats.map((h) => h.id)).toEqual(['member', 'curator'])
+  })
+
+  it('takes wearing only when it names the hat worn, else falls back as before', () => {
+    expect(currentHatOf(worn({ wearing: { id: 'other', label: 'Other' } }))!.id).toBe('curator')
+    expect(currentHatOf(worn({ hat: null }))!.id).toBe('curator')
+  })
+
+  it('offers no Back to, since back could be a step up', () => {
+    expect(backHat(worn())).toBeNull()
+    expect(view({ menu: worn() }).html).not.toContain('Back to')
+  })
+
+  it('leaves out the current group only when it has no rows and the worn hat is hidden', () => {
+    const empty = worn({ hats: [] })
+    expect(shownGroups(empty, groupsOf(empty)).map((g) => g.id)).toEqual(['b2'])
+    expect(shownGroups(worn(), groupsOf(worn())).map((g) => g.id)).toEqual(['a1', 'b2'])
+    // Without wearing (no hidden hat anywhere), every group is drawn as before, even an empty one.
+    const plain = menu({ hats: [] })
+    expect(shownGroups(plain, groupsOf(plain)).map((g) => g.id)).toEqual(['a1', 'b2'])
+  })
+
+  it('names the hidden hat as the one acting now, with no row marked current and no empty fieldset', () => {
+    const { html, doc } = view({ menu: worn() })
+    expect(html).toMatch(/You are acting as<\/p><p class="hats-sw-now-hat"><span>Author<\/span>/)
+    expect(html).not.toContain('aria-current')
+    expect(doc.count(/<fieldset/g)).toBe(2)
+    const none = view({ menu: worn({ hats: [] }) })
+    expect(none.doc.count(/<fieldset/g)).toBe(1)
+    expect(none.html).toContain('staff@example.invalid')
+    expect(none.html).not.toContain('<span class="hats-sw-email">keeper@example.invalid</span>')
+    expect(view({ menu: worn() }).html).toContain('<span class="hats-sw-email">keeper@example.invalid</span>')
+  })
+
+  it('draws the same as before when nothing is hidden', () => {
+    const before = view({ menu: menu() }).html
+    expect(view({ menu: menu({ wearing: undefined }) }).html).toBe(before)
   })
 })
 

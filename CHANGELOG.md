@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **This is not a security release. A host needs to do nothing unless it uses the new `hidden` option.** Without `hidden` on any hat, the plugin answers, switches and draws the switch exactly as 0.5.0 does.
+- **New `hidden` flag on a hat.** A hidden hat is left out of the switch and its Back to row, and out of `GET /hats`. A switch into one is refused through `POST /hats/switch` and `switchSession`, with the same `chooseHat` (400) an unknown hat gets, before any code is asked for. A linked switch that names no hat goes to the narrowest hat only when it is offered, and is refused otherwise; an account whose hats are all hidden isn't listed and can't be switched into. Only a missing `hidden` or exactly `false` offers a hat; any other value hides it.
+  - **What stays the same.** It isn't a permission boundary: a plain sign-in still wears every role, a session keeps a hat that is hidden after it was put on, and the fallback for a hat that's gone is still the narrowest hat, hidden or not. The switch names a hidden hat worn now through the new `wearing` field on `GET /hats`, with no row and no Back to. The default `showSwitch` counts offered hats plus a hidden hat worn now; a site's own `showSwitch` gets every hat with its flag.
+  - Tested: server refusals through the endpoint and `switchSession` on in-memory MongoDB, the client model, the rendered switch, focus and groups in jsdom, and the 0.4.0 upgrade path's default pick. Not tested: SQL adapters for the new cases, a real browser or screen reader, and the admin header in a running Payload admin.
+
 ## 0.5.0 (2026-11-27)
 
 - **This is a minor version.** It changes behavior a host can see: there is a new collection (regenerate types, and run a migration on SQL), link requests answer later and send their emails in a new order, `link-requested` can fire on a different request, and some calls are now refused or fail where they didn't before. While the version is 0.x, a range like `^0.4.0` doesn't install 0.5.0, so a host chooses when to upgrade. Read **Upgrading from 0.4.0** below first.

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultText, type MenuHat } from '../src/client/api.js'
 import * as clientEntry from '../src/client/index.js'
 import { LinkedAccounts } from '../src/client/LinkedAccounts.js'
-import { SwitcherView } from '../src/client/HatSwitcher.js'
+import { HatSwitcher, SwitcherView } from '../src/client/HatSwitcher.js'
 import { backHat, currentHatOf, groupsOf, saveNote, session, type SignedInMenu } from '../src/client/model.js'
 import { HatsSwitchedNote } from '../src/client/SwitchedNote.js'
 import { css, linkedCss } from '../src/client/styles.js'
@@ -185,6 +185,41 @@ describe('linked accounts focus (WCAG 2.4.3)', () => {
   })
   it('gives its buttons a focus ring from the plugin’s token', () => {
     expect(linkedCss).toMatch(/\.hats-la-btn:focus-visible[^{]*\{outline:var\(--hats-focus,/)
+  })
+})
+
+describe('a hidden hat worn now (WCAG 2.4.3, 1.3.1)', () => {
+  const worn: SignedInMenu = { ...menu, hat: 'author', hats: [hat('member', 'Member')], wearing: { id: 'author', label: 'Author' } }
+  const serve = (m: SignedInMenu) => vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(m), { status: 200 })))
+
+  it('names the hidden hat on the trigger', async () => {
+    serve(worn)
+    render(<HatSwitcher />)
+    expect(await screen.findByRole('button', { name: /Author/ })).toHaveProperty('ariaExpanded', 'false')
+  })
+
+  it('lands focus on the first row drawn when the worn hat has no row', async () => {
+    serve(worn)
+    render(<HatSwitcher />)
+    fireEvent.click(await screen.findByRole('button', { name: /Author/ }))
+    await waitFor(() => expect(document.activeElement?.textContent).toContain('Member'))
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true)
+  })
+
+  it('skips the empty current group, landing on the linked account’s first row', async () => {
+    serve({ ...worn, hats: [] })
+    render(<HatSwitcher />)
+    fireEvent.click(await screen.findByRole('button', { name: /Author/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getAllByRole('group')).toHaveLength(1)
+    await waitFor(() => expect(document.activeElement?.closest('fieldset')?.textContent).toContain('staff@example.invalid'))
+  })
+
+  it('draws no empty group and marks no row current', () => {
+    const m = { ...worn, hats: [] }
+    view({ menu: m, groups: groupsOf(m), current: currentHatOf(m), back: backHat(m) })
+    for (const g of screen.getAllByRole('group')) expect(within(g).queryAllByRole('button').length).toBeGreaterThan(0)
+    expect(document.querySelector('[aria-current]')).toBeNull()
   })
 })
 

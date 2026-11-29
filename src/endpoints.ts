@@ -2,7 +2,7 @@ import { addDataAndFileToRequest, APIError, getFieldsToSign, jwtSign, type Endpo
 import { addSessionToUser, generateCookie } from 'payload/shared'
 
 import { blockedBy, exactlyTrue } from './access.js'
-import { cleanupSessions, revokeSessions, revokeSid, sessionBySid, sharedLink, tombstone, wornHat } from './sessions.js'
+import { cleanupSessions, isOffered, revokeSessions, revokeSid, sessionBySid, sharedLink, tombstone, wornHat } from './sessions.js'
 import { memoryKey, needsStepUp, remembered } from './stepup.js'
 import { asPlugin, DISSOLVING, hashToken, hatsOptions, hatsStateOf, idOf, newToken, relId, removeWhere, tell, trackWork, unmarked, withMark } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type Hat, type HatsEvent, type HatsUser, type ResolvedHatsOptions } from './types.js'
@@ -59,7 +59,17 @@ async function linkedAccounts(req: PayloadRequest, userId: string) {
   return { link, linked }
 }
 
-const defaultShow: NonNullable<ResolvedHatsOptions['showSwitch']> = ({ hats, linked }) => hats.length > 1 || linked.some((l) => l.hats.length > 1)
+/**
+ * Whether the switch is shown (and so allowed). The site's `showSwitch` gets every hat, hidden ones included, with
+ * their flags. The default counts only hats that are offered: more than one on this account, or on a linked account.
+ * The hat worn now counts too when it's hidden, so a session on a hidden hat with one offered hat to go to can still
+ * switch away. Without `hidden` anywhere this is the earlier rule exactly.
+ */
+export function showsSwitch(opts: ResolvedHatsOptions, args: { user: HatsUser; hats: Hat[]; linked: { user: HatsUser; hats: Hat[] }[] }, worn: string | null) {
+  if (opts.showSwitch) return opts.showSwitch(args)
+  const own = args.hats.filter(isOffered).length + (args.hats.some((h) => h.id === worn && !isOffered(h)) ? 1 : 0)
+  return own > 1 || args.linked.some((l) => l.hats.filter(isOffered).length > 1)
+}
 
 async function blockedReason(req: PayloadRequest, opts: ResolvedHatsOptions) {
   if (!opts.blocked) return
@@ -98,18 +108,23 @@ const me: Endpoint = {
       account: { id: full.id, label: labelOf(full) },
       signedInAs: person,
       hat: worn?.id ?? null,
-      hats: await Promise.all(hats.map(async (h) => ({ ...h, needsCode: await asks(full, hats, h, true) }))),
+      // Only offered hats are sent. A hidden hat worn now is named in `wearing`, so the switch can say what's worn,
+      // and is never a row. A linked account whose hats are all hidden isn't listed.
+      ...(worn && !isOffered(worn) ? { wearing: { id: worn.id, label: worn.label } } : {}),
+      hats: await Promise.all(hats.filter(isOffered).map(async (h) => ({ ...h, needsCode: await asks(full, hats, h, true) }))),
       linked: await Promise.all(
-        linked.map(async (l) => ({
-          id: l.user.id,
-          label: labelOf(l.user),
-          hats: await Promise.all(l.hats.map(async (h) => ({ ...h, needsCode: await asks(l.user, l.hats, h, false) }))),
-        })),
+        linked
+          .filter((l) => !l.hats.length || l.hats.some(isOffered))
+          .map(async (l) => ({
+            id: l.user.id,
+            label: labelOf(l.user),
+            hats: await Promise.all(l.hats.filter(isOffered).map(async (h) => ({ ...h, needsCode: await asks(l.user, l.hats, h, false) }))),
+          })),
       ),
       link,
       set,
       canLink: Boolean(opts.canApproveLinks),
-      showSwitch: (opts.showSwitch ?? defaultShow)({ user: full, hats, linked }),
+      showSwitch: showsSwitch(opts, { user: full, hats, linked }, worn?.id ?? null),
       maxLinked: opts.maxLinked,
     })
   },
@@ -204,18 +219,24 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
   const usersAuth = req.payload.collections[opts.users as never]!.config.auth
   if (to !== current && usersAuth.verify && (target as { _verified?: unknown })._verified === false) refuse('That account’s email isn’t confirmed yet.', 403, 'unverified')
   const { linked } = await linkedAccounts(req, current)
-  if (!(opts.showSwitch ?? defaultShow)({ user: full, hats: opts.hatsOf(full), linked })) refuse('Switching isn’t available for this account.', 403, 'notAvailable')
+  const s = await sessionBySid(req.payload, state.sid, req)
+  const ownHats = opts.hatsOf(full)
+  const fromHat = wornHat(ownHats, s)?.id ?? ownHats.at(-1)?.id ?? null
+  if (!showsSwitch(opts, { user: full, hats: ownHats, linked }, fromHat)) refuse('Switching isn’t available for this account.', 403, 'notAvailable')
 
   const hats = opts.hatsOf(target!)
-  const hat = typeof body.hat === 'string' ? hats.find((h) => h.id === body.hat) : to === current ? undefined : hats[0]
+  const picked = typeof body.hat === 'string' ? hats.find((h) => h.id === body.hat) : to === current ? undefined : hats[0]
+  // A hidden hat is refused the same way as one the account doesn't hold, whether it was named or would be the
+  // default. With no hat named, a linked switch goes to the account's narrowest hat only when that hat is offered: it
+  // never moves up to a wider one, so the caller names a hat instead.
+  const hat = picked && isOffered(picked) ? picked : undefined
   if (!hat) refuse('Choose one of that account’s hats.', 400, 'chooseHat')
 
-  const s = await sessionBySid(req.payload, state.sid, req)
   const nowWearing = to === current ? (wornHat(hats, s) ?? hats.at(-1))!.id : null
   const steppedUp = { ...(s?.steppedUp ?? {}) }
   let gaveCode = false
   const setId = (await membershipOf(req, to).then((m) => (m?.status === 'approved' ? idOf(m.link) : null))) ?? null
-  const from = { user: req.user as HatsUser, hat: wornHat(opts.hatsOf(full), s)?.id ?? opts.hatsOf(full).at(-1)?.id ?? null }
+  const from = { user: req.user as HatsUser, hat: fromHat }
   if (hat!.id !== nowWearing && (await needsStepUp(opts, { req, from, target: target!, hats, hat: hat! })) && !remembered(opts, steppedUp, to, setId)) {
     if (!opts.stepUp) refuse('This site has no second factor for switching up.', 403, 'noSecondFactor')
     // Only an exact `true` passes either check; a truthy answer such as `{ valid: false }`, or a thrown error, is a no.

@@ -7,6 +7,11 @@ export type HatsMenu =
       account: { id: string | number; label: string }
       signedInAs: string
       hat: string | null
+      /**
+       * The hat worn now when the site hides it, so the switch can still say what's worn. Absent otherwise. `hats`
+       * and `linked` list only hats that are offered.
+       */
+      wearing?: { id: string; label: string }
       hats: MenuHat[]
       linked: { id: string | number; label: string; hats: MenuHat[] }[]
       link: string | null

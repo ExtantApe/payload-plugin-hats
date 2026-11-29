@@ -1,7 +1,14 @@
 import type { Payload, PayloadRequest, TypedUser } from 'payload'
 
-/** One role an account can act in. `sensitive` hats need the second factor before switching into them. */
-export type Hat = { id: string; label: string; sensitive?: boolean }
+/**
+ * One role an account can act in. `sensitive` hats need the second factor before switching into them.
+ *
+ * `hidden` hats aren't offered: they're left out of the switch and its Back to button, aren't picked for a switch that
+ * names no hat, and a switch into one is refused like a hat the account doesn't hold. A session already wearing one
+ * keeps it, and a plain sign-in still wears every role. Only a missing `hidden` or exactly `false` offers the hat; any
+ * other value hides it.
+ */
+export type Hat = { id: string; label: string; sensitive?: boolean; hidden?: boolean }
 
 /** Who is asking, passed to the site's two-step checks along with the target account. */
 export type StepUpContext = {

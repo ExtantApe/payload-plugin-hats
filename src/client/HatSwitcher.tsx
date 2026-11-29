@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 import { defaultText, hatsApi, type HatsMenu, type HatsText, type MenuHat } from './api.js'
-import { actionFor, backHat, cleanCode, clip, currentHatOf, focusAfter, groupsOf, helpLine, radioId, saveNote, session, type Group, type HatHelp, type SignedInMenu, type SwitchedNote, type SwitcherOptions } from './model.js'
+import { actionFor, backHat, cleanCode, clip, currentHatOf, focusAfter, groupsOf, helpLine, radioId, saveNote, session, shownGroups, type Group, type HatHelp, type SignedInMenu, type SwitchedNote, type SwitcherOptions } from './model.js'
 import { css } from './styles.js'
 import { HatsSwitchedNote } from './SwitchedNote.js'
 
@@ -151,7 +151,7 @@ export function SwitcherView(p: SwitcherViewProps) {
             {help(current) ? <p className="hats-sw-help">{help(current)}</p> : null}
           </div>
         ) : null}
-        {groups.map((g) => (
+        {shownGroups(p.menu, groups).map((g) => (
           <fieldset key={String(g.id)} className="hats-sw-group">
             <legend>
               <span className="hats-sw-acct">{g.title}</span>
@@ -252,8 +252,9 @@ export function HatSwitcher({ apiRoute = '/api', onSwitched, text, anotherWay, n
   const groups = signedIn ? groupsOf(signedIn, opts, t) : []
   const current = signedIn ? currentHatOf(signedIn) : undefined
   const back = signedIn ? backHat(signedIn) : null
-  const currentRadio = current ? radioId(base, undefined, current.id) : ''
-  const firstGroup = groups[0]
+  // The worn hat's row, when it has one (a hidden hat worn now has none), else the first row drawn.
+  const currentRadio = current && groups[0]?.hats.some((h) => h.id === current.id) ? radioId(base, undefined, current.id) : ''
+  const firstGroup = signedIn ? shownGroups(signedIn, groups)[0] : undefined
   const firstRow = firstGroup?.hats[0] ? radioId(base, firstGroup.account, firstGroup.hats[0].id) : ''
 
   const close = useCallback(

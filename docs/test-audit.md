@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-11-29: hidden hats
+
+- New promises: a hidden hat isn't in the switch, its Back to or `GET /hats`; a switch into one is refused through the endpoint and `switchSession` with the unknown-hat answer, before any code; a linked switch that names no hat never picks a hidden or wider hat; any value but a missing `hidden` or `false` hides; a session keeps a hat hidden after it was put on, and the fallback is unchanged; without `hidden` nothing changes.
+- Covered: `test/hidden.test.ts` (19 cases, in-memory MongoDB): refusals through both paths with the session left unchanged, a hidden sensitive hat refused before any code check, seven non-boolean values, a worn hat hidden later, a hidden narrowest fallback, a hidden full set, the default and site `showSwitch`, and the linked default pick with the narrowest hat offered, hidden and all hidden. `test/switcher.test.tsx` (6 cases): `currentHatOf` with `wearing`, no Back to, `shownGroups`, the rendered rows and fieldsets, and identical markup without `wearing`. `test/a11y.test.tsx` (4 cases, jsdom): the trigger names the hidden hat, focus on open lands on the first drawn row, the empty current group is skipped, no empty group. `test/upgrade.test.ts`: a linked switch with no hat still wears the narrowest on a 0.4.0 set. Mutation checks: dropping the server refusal, or the check on the default pick, fails tests.
+- Gaps skipped: SQL adapters for the new cases (the change is in the shared switch core and the menu, with no database-specific code); a real browser and screen reader (jsdom covers focus and roles); the admin header in a running admin (it renders the same `HatSwitcher`).
+
 ## 2026-11-27 (review round five): 0.4.0 databases, injected failures, foreign hooks
 
 - New promises: a MongoDB database left by 0.4.0 starts with `ensureIndexes: true` and keeps every index; a database failure in the clean-up after an account delete, in an unlink or in an approver's member delete answers with an error (a single delete with a transaction is undone; a bulk one can leave the failing account's rows, a documented limit); a switched session whose signed-in account is gone is refused; no hook outside the plugin's own runs with its mark; switch and unlink refuse the text `null`.

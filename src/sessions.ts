@@ -78,7 +78,18 @@ export async function sharedLink(payload: Payload, a: string, b: string, req?: P
   return x && y && idOf(x.user) !== idOf(y.user) && idOf(x.link) === idOf(y.link) ? idOf(x.link) : null
 }
 
-/** The hat a session wears, from the account's current hats. A worn hat the account no longer has falls to the narrowest. */
+/**
+ * Whether a hat is offered to switch into. Only a missing `hidden` (undefined) or exactly `false` offers it: `true`,
+ * `null`, `'false'`, `1` or anything else hides it. Hiding only ever refuses switches and shows less, so an unclear
+ * value is read the narrow way.
+ */
+export const isOffered = (h: Hat) => h.hidden === undefined || h.hidden === false
+
+/**
+ * The hat a session wears, from the account's current hats. A worn hat the account no longer has falls to the narrowest.
+ * `hidden` plays no part here: a session keeps a hidden hat it wears, and the fallback is the narrowest hat even when
+ * that one is hidden, because a wider fallback would give the session roles it didn't have.
+ */
 export function wornHat(hats: Hat[], s: Pick<SessionDoc, 'hat' | 'via'> | null): Hat | null {
   if (!hats.length) return null
   if (!s?.hat) return s?.via ? hats[0]! : null

@@ -145,24 +145,27 @@ export function saveNote(store: Store | undefined, note: Omit<SwitchedNote, 'at'
  * is dropped.
  */
 export function takeNote(store: Store | undefined, now = Date.now(), keep = false): SwitchedNote | null {
+  let raw: string | null | undefined
   try {
-    const raw = store?.getItem(NOTE_KEY)
-    if (!raw) return null
-    const n = JSON.parse(raw) as Partial<SwitchedNote>
-    const bad = typeof n.hat !== 'string' || typeof n.at !== 'number' || now - n.at > NOTE_MAX_AGE_MS || n.at > now + 5_000
-    if (!keep || bad) store?.removeItem(NOTE_KEY)
-    if (bad) return null
-    if (typeof n.hat !== 'string' || typeof n.at !== 'number') return null
-    const back = n.back && typeof n.back.id === 'string' && typeof n.back.label === 'string' ? { id: n.back.id, label: n.back.label } : null
-    return { hat: n.hat, back, at: n.at }
+    raw = store?.getItem(NOTE_KEY)
   } catch {
-    try {
-      store?.removeItem(NOTE_KEY)
-    } catch {
-      // Nothing more to do.
-    }
+    // Storage blocked: there is no note to read.
     return null
   }
+  if (!raw) return null
+  let n: Partial<SwitchedNote> | null = null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) n = parsed as Partial<SwitchedNote>
+  } catch {
+    // Not JSON: dropped below.
+  }
+  const ok = n !== null && typeof n.hat === 'string' && typeof n.at === 'number' && Number.isFinite(n.at) && now - n.at <= NOTE_MAX_AGE_MS && n.at <= now + 5_000
+  // A bad note is always removed. A good one is removed unless `keep`; if removing fails it is still returned.
+  if (!ok || !keep) dropNote(store)
+  if (!ok || n === null) return null
+  const back = n.back && typeof n.back === 'object' && typeof n.back.id === 'string' && typeof n.back.label === 'string' ? { id: n.back.id, label: n.back.label } : null
+  return { hat: n.hat as string, back, at: n.at as number }
 }
 
 /** Removes the note once it has been shown. */

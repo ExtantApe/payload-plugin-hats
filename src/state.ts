@@ -70,7 +70,14 @@ export const ownHook = <T extends (...args: never[]) => unknown>(fn: T): T => {
 const ORIGINAL = Symbol.for('extantape.hook.original')
 const rootOf = (fn: unknown): unknown => {
   let h = fn
-  while (typeof h === 'function' && (h as unknown as Record<symbol, unknown>)[ORIGINAL]) h = (h as unknown as Record<symbol, unknown>)[ORIGINAL]
+  const seen = new Set<unknown>()
+  // Stops at the first repeat, so a marker that loops back on itself can't hang startup.
+  while (typeof h === 'function' && !seen.has(h)) {
+    seen.add(h)
+    const next = (h as unknown as Record<symbol, unknown>)[ORIGINAL]
+    if (typeof next !== 'function') break
+    h = next
+  }
   return h
 }
 

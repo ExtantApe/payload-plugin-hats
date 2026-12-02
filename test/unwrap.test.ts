@@ -40,4 +40,20 @@ describe('foreign hook wrappers', () => {
     unmarkForeignHooks(fake(l2))
     expect((l2.afterOperation[0] as unknown as Record<symbol, unknown>)[ORIGINAL]).toBe(foreign)
   })
+
+  it('stops at a marker that loops back, so startup does not hang', () => {
+    const self = (() => {}) as unknown as Record<symbol, unknown> & (() => void)
+    self[ORIGINAL] = self
+    const a = (() => {}) as unknown as Record<symbol, unknown> & (() => void)
+    const b = (() => {}) as unknown as Record<symbol, unknown> & (() => void)
+    a[ORIGINAL] = b
+    b[ORIGINAL] = a
+    const lists = { beforeRead: [self, a] }
+    unmarkForeignHooks(fake(lists))
+    const [w1, w2] = lists.beforeRead as unknown as Array<Record<symbol, unknown> & (() => void)>
+    expect(w1).not.toBe(self)
+    expect(w2).not.toBe(a)
+    expect(typeof w1![ORIGINAL]).toBe('function')
+    expect(typeof w2![ORIGINAL]).toBe('function')
+  })
 })

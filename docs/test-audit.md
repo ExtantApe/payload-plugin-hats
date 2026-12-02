@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-12-02: hook wrappers carry the original (K981)
+
+- New promises: every foreign hook is still wrapped to run with the marks off; each wrapper carries `Symbol.for('extantape.hook.original')` pointing at the root original, also after double wrapping; own hooks are left alone; a marker that loops back, in one function or a circle, doesn't hang startup.
+- Covered: `test/unwrap.test.ts` (wrapper carries the root, wraps once, runs unmarked, own hooks untouched, loop cases). The security review also ran probes: foreign hooks already carrying the key (still wrapped and unmarked), 50 re-wraps, a 1,000,000-step chain, a throwing getter (startup fails closed). The cycle probes found the hang the new test now covers.
+- Gaps skipped: a real run beside Playlists (not a dependency of this repo; Playlists tests a simulated wrapper); SQL adapters (no database code in this change).
+
 ## 2026-11-29: hidden hats
 
 - New promises: a hidden hat isn't in the switch, its Back to or `GET /hats`; a switch into one is refused through the endpoint and `switchSession` with the unknown-hat answer, before any code; a linked switch that names no hat never picks a hidden or wider hat; any value but a missing `hidden` or `false` hides; a session keeps a hat hidden after it was put on, and the fallback is unchanged; without `hidden` nothing changes.

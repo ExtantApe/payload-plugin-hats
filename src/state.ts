@@ -66,11 +66,21 @@ export const ownHook = <T extends (...args: never[]) => unknown>(fn: T): T => {
   return fn
 }
 
+/** Symbol key on a wrapper that points at the hook it wraps (the root original), so other plugins can tell their own hooks. */
+const ORIGINAL = Symbol.for('extantape.hook.original')
+const rootOf = (fn: unknown): unknown => {
+  let h = fn
+  while (typeof h === 'function' && (h as unknown as Record<symbol, unknown>)[ORIGINAL]) h = (h as unknown as Record<symbol, unknown>)[ORIGINAL]
+  return h
+}
+
 type HookFn = (...args: unknown[]) => unknown
 function unmarkHook(fn: unknown): unknown {
   if (typeof fn !== 'function' || own.has(fn) || plain.has(fn)) return fn
   const wrapped = (...args: unknown[]) => marks.exit(() => (fn as HookFn)(...args))
   plain.add(wrapped)
+  // Lets another plugin that checks its own hooks by identity find the original behind the wrapper.
+  ;(wrapped as unknown as Record<symbol, unknown>)[ORIGINAL] = rootOf(fn)
   return wrapped
 }
 function unmarkHookLists(hooks: unknown) {

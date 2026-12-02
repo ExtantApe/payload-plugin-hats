@@ -352,6 +352,22 @@ describe('the note after a switch', () => {
     s.setItem(NOTE_KEY, JSON.stringify({ hat: 3, at: Date.now() }))
     expect(takeNote(s)).toBeNull()
   })
+  it('removes JSON that isn’t a note, whatever it parses to', () => {
+    for (const raw of ['null', '7', '"x"', '[]', 'true', '{}', JSON.stringify({ hat: 'A', at: 'soon' })]) {
+      const s = store()
+      s.setItem(NOTE_KEY, raw)
+      expect({ raw, note: takeNote(s, 1000, true) }).toEqual({ raw, note: null })
+      expect({ raw, left: s.m.size }).toEqual({ raw, left: 0 })
+    }
+  })
+  it('still returns a good note when removing it fails, and returns nothing for a bad one', () => {
+    const s = store()
+    saveNote(s, { hat: 'Curator', back: null }, 1000)
+    const stuck = { getItem: s.getItem, setItem: s.setItem, removeItem: () => { throw new Error('blocked') } }
+    expect(takeNote(stuck, 2000)).toEqual({ hat: 'Curator', back: null, at: 1000 })
+    s.setItem(NOTE_KEY, 'null')
+    expect(takeNote(stuck, 2000)).toBeNull()
+  })
   it('keeps going when storage refuses', () => {
     const broken = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('full') }, removeItem: () => undefined }
     expect(() => saveNote(broken, { hat: 'x', back: null })).not.toThrow()

@@ -1,6 +1,7 @@
 import { APIError, validations, type CollectionConfig, type PayloadRequest, type Validate } from 'payload'
 
 import { exactlyTrue } from './access.js'
+import { checkLink, loadAccount } from './linking.js'
 import { dissolveIfAlone, revokeSessions } from './sessions.js'
 import { hatsStateOf, idOf, isDissolving, isInternal, ownHook, tell } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsUser, type ResolvedHatsOptions } from './types.js'
@@ -104,14 +105,12 @@ export function hatCollections(opts: ResolvedHatsOptions, sql: boolean): Collect
             req,
           })
           if (mine.totalDocs > 0) throw new APIError('You can’t approve a set you belong to. Ask another administrator.', 403, undefined, true)
-          // The size limit holds at approval too, whatever happened before: a set never has more approved accounts than maxLinked.
-          const approved = await req.payload.count({
-            collection: MEMBERS,
-            where: { and: [{ link: { equals: idOf(originalDoc.link) } }, { status: { equals: 'approved' } }, { id: { not_equals: originalDoc.id } }] },
-            overrideAccess: true,
-            req,
-          })
-          if (approved.totalDocs + 1 > opts.maxLinked) throw new APIError(`A set can hold at most ${opts.maxLinked} accounts.`, 400, undefined, true)
+          // The shared link check holds at approval too, whatever happened before: the account still has to be one
+          // that may be linked and isn't disabled, and a set never has more approved accounts than maxLinked.
+          const account = originalDoc.user == null ? null : await loadAccount(req.payload, idOf(originalDoc.user), req)
+          if (!account) throw new APIError('That account no longer exists.', 400, undefined, true)
+          const check = await checkLink(req.payload, opts, { req, set: idOf(originalDoc.link), members: [account], joining: [], count: 'approved' })
+          if (!check.ok) throw new APIError(check.message, check.status, { reason: check.reason }, true)
           return { ...data, approvedBy: me.id, approvedAt: new Date().toISOString() }
         }),
       ],

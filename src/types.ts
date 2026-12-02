@@ -82,8 +82,24 @@ export type HatsOptions = {
   /**
    * A reason switching, linking and unlinking are refused right now (e.g. "Stop masquerading first."), or null to go ahead.
    * Only null (or undefined) goes ahead: any other answer, and a throw, refuses with 409 `blocked`.
+   * The second argument names what is being asked for, so a host never has to work it out from the request's address.
+   * A hook that takes only `req` keeps working.
    */
-  blocked?: (req: PayloadRequest) => string | null | Promise<string | null>
+  blocked?: (req: PayloadRequest, info: { action: HatsAction }) => string | null | Promise<string | null>
+  /**
+   * Whether an account may be in a linked set at all. Answer exactly true to allow it: any other answer, and a throw,
+   * is a no. Asked for both accounts when a link is requested, again when it is confirmed and approved, by
+   * `linkTrusted`, and before a switch into another account. Leaving a set is never asked. Default: every account may.
+   */
+  canBeLinked?: (args: { req: PayloadRequest; user: HatsUser }) => boolean | Promise<boolean>
+  /** What disabled means on the host. The plugin keeps no status of its own. */
+  disable?: {
+    /**
+     * Reads an account's status back. Exactly `false` means the account is in use and exactly `true` means disabled.
+     * Any other answer, and a throw, is treated as disabled wherever that refuses something.
+     */
+    isDisabled: (user: HatsUser) => boolean | Promise<boolean>
+  }
   /**
    * Rate limit for link requests: answer exactly true to allow this one. Anything else, a throw included, refuses it
    * ("Too many link requests. Try again later.").
@@ -119,9 +135,16 @@ export type HatsEvent =
   | { type: 'unlinked'; payload: Payload; link: string; account: string; by: string | null }
   | { type: 'switched'; req: PayloadRequest; from: string; to: string; hat: string; via: string; steppedUp: boolean }
   | { type: 'sessions-revoked'; payload: Payload; sessions: number; reason: string }
+  | { type: 'linked-trusted'; payload: Payload; link: string; accounts: string[]; /** The account that vetted the link, or null for the host itself. */ by: string | null }
 
-export type ResolvedHatsOptions = Required<Omit<HatsOptions, 'stepUp' | 'stepUpWhen' | 'canApproveLinks' | 'blocked' | 'limit' | 'onEvent' | 'confirmURL'>> &
-  Pick<HatsOptions, 'stepUp' | 'stepUpWhen' | 'canApproveLinks' | 'blocked' | 'limit' | 'onEvent' | 'confirmURL'>
+/** What a call to the host's `blocked` hook is about. */
+export type HatsAction = 'link' | 'confirm' | 'unlink' | 'switch'
+
+/** A refusal from the linked-accounts API: a stable `reason`, the HTTP status a route would answer, and English words. */
+export type Refusal = { ok: false; status: number; reason: string; message: string }
+
+type Optional = 'stepUp' | 'stepUpWhen' | 'canApproveLinks' | 'blocked' | 'limit' | 'onEvent' | 'confirmURL' | 'canBeLinked' | 'disable'
+export type ResolvedHatsOptions = Required<Omit<HatsOptions, Optional>> & Pick<HatsOptions, Optional>
 
 export const LINKS = 'hat-links'
 export const MEMBERS = 'hat-members'

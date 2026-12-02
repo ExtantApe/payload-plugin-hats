@@ -1,7 +1,7 @@
 import type { PayloadRequest, CollectionAfterChangeHook, CollectionAfterDeleteHook, CollectionAfterLogoutHook, Config, Plugin, Where } from 'payload'
 
 import { hatCollections } from './collections.js'
-import { hatEndpoints, runSwitch, type SwitchInput, type SwitchResult } from './endpoints.js'
+import { hatEndpoints, runRequestLink, runSwitch, type LinkRequestResult, type SwitchInput, type SwitchResult } from './endpoints.js'
 import { revokeSessions, wrapStrategies } from './sessions.js'
 import { asPlugin, changeWhere, newToken, ownHook, relId, removeWhere, serial, unmarkForeignHooks } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsOptions, type HatsUser, type ResolvedHatsOptions } from './types.js'
@@ -9,7 +9,9 @@ import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsOptions, type HatsUser, ty
 export { hatsStateOf } from './state.js'
 export { applyHat, cleanupSessions, revokeSessions } from './sessions.js'
 export { LINKS, MEMBERS, REQUESTS, SESSIONS } from './types.js'
-export type { SwitchInput, SwitchResult }
+export { getLinkedSet, HatsRefusal, linkTrusted } from './linking.js'
+export type { LinkedSet, LinkTrustedInput, LinkTrustedResult } from './linking.js'
+export type { LinkRequestResult, SwitchInput, SwitchResult }
 
 /**
  * Switch the signed-in person's hat or account from a site's own route, without the picker. It runs the same code as
@@ -21,7 +23,15 @@ export type { SwitchInput, SwitchResult }
  * from a GET: a GET can be started by a link on another site, and `SameSite=Lax` still sends the sign-in cookie on it.
  */
 export const switchSession = (req: PayloadRequest, input: { account?: string | number | null; hat?: string; code?: string }): Promise<SwitchResult> => runSwitch(req, input)
-export type { Hat, HatsEvent, HatsOptions, HatsState, HatsUser, StepUpContext } from './types.js'
+
+/**
+ * Ask to link the signed-in account with the account at `email`, from a site's own route. It runs the same code as
+ * `POST /api/hats/link`, the fixed answer time included, and has no option that skips a check. It acts only for
+ * `req.user` and never throws for a refusal. `{ ok: true }` means the request was taken, whatever the address: a
+ * route should answer 202 with the same words every time.
+ */
+export const requestLink = (req: PayloadRequest, input: { email: string }): Promise<LinkRequestResult> => runRequestLink(req, input)
+export type { Hat, HatsAction, HatsEvent, HatsOptions, HatsState, HatsUser, Refusal, StepUpContext } from './types.js'
 
 /**
  * Hats for Payload. One person can link up to `maxLinked` accounts and switch between them, and an account that

@@ -2,10 +2,11 @@ import { addDataAndFileToRequest, APIError, getFieldsToSign, jwtSign, type Endpo
 import { addSessionToUser, generateCookie } from 'payload/shared'
 
 import { blockedBy, exactlyTrue } from './access.js'
+import { checkLink, exactId as exactAccountId, loadAccount, mayBeLinked, overFull, rowOf, rowsOf } from './linking.js'
 import { cleanupSessions, isOffered, revokeSessions, revokeSid, sessionBySid, sharedLink, tombstone, wornHat } from './sessions.js'
 import { memoryKey, needsStepUp, remembered } from './stepup.js'
 import { asPlugin, DISSOLVING, hashToken, hatsOptions, hatsStateOf, idOf, newToken, relId, removeWhere, tell, trackWork, unmarked, withMark } from './state.js'
-import { LINKS, MEMBERS, REQUESTS, SESSIONS, type Hat, type HatsEvent, type HatsUser, type ResolvedHatsOptions } from './types.js'
+import { LINKS, MEMBERS, REQUESTS, SESSIONS, type Hat, type HatsAction, type HatsUser, type Refusal, type ResolvedHatsOptions } from './types.js'
 
 const json = (body: unknown, status = 200, cookies: string[] = []) => {
   const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -18,32 +19,23 @@ const refuse = (message: string, status = 403, reason?: string): never => {
 }
 
 /** The acting account, its full record (all roles, not the hat), and the session's hat state. */
-async function actor(req: PayloadRequest) {
+async function actor(req: PayloadRequest, noSession = 400) {
   const opts = hatsOptions(req.payload)
   const user = req.user as HatsUser | null
   if (!user || user.collection !== opts.users) refuse('Sign in first.', 401, 'signIn')
   const state = hatsStateOf(user)
-  if (!state) refuse('Switching needs a browser sign-in.', 400, 'signIn')
+  if (!state) refuse('Switching needs a browser sign-in.', noSession, 'signIn')
   const full = await loadUser(req, String(user!.id))
   if (!full) refuse('Sign in first.', 401, 'signIn')
   return { opts, user: user!, full: full!, state: state!, person: state!.via ?? String(user!.id) }
 }
 
-const loadUser = async (req: PayloadRequest, id: string) =>
-  (await req.payload.findByID({ collection: hatsOptions(req.payload).users as never, id, depth: 0, overrideAccess: true, showHiddenFields: true, disableErrors: true, req })) as HatsUser | null
+const loadUser = (req: PayloadRequest, id: string) => loadAccount(req.payload, id, req)
 
 const labelOf = (u: HatsUser) => String(u.email ?? u.id)
 
-async function members(req: PayloadRequest, link: string) {
-  const { docs } = await req.payload.find({ collection: MEMBERS as never, where: { link: { equals: link } }, limit: 0, depth: 0, overrideAccess: true, pagination: false, req })
-  return docs as unknown as { id: string; user: unknown; status: string }[]
-}
-async function membershipOf(req: PayloadRequest, userId: string) {
-  const { docs } = await req.payload.find({ collection: MEMBERS as never, where: { user: { equals: userId } }, limit: 1, depth: 0, overrideAccess: true, pagination: false, req })
-  const row = (docs[0] as unknown as { id: string; link: unknown; user: unknown; status: string } | undefined) ?? null
-  // Only a row for exactly this account: on MongoDB the text "null" can match a row whose account was cleared.
-  return row && row.user != null && idOf(row.user) === userId ? row : null
-}
+const members = (req: PayloadRequest, link: string) => rowsOf(req.payload, link, req)
+const membershipOf = (req: PayloadRequest, userId: string) => rowOf(req.payload, userId, req)
 
 /** The other approved accounts in the acting account's set, with their hats. */
 async function linkedAccounts(req: PayloadRequest, userId: string) {
@@ -71,9 +63,9 @@ export function showsSwitch(opts: ResolvedHatsOptions, args: { user: HatsUser; h
   return own > 1 || args.linked.some((l) => l.hats.filter(isOffered).length > 1)
 }
 
-async function blockedReason(req: PayloadRequest, opts: ResolvedHatsOptions) {
+async function blockedReason(req: PayloadRequest, opts: ResolvedHatsOptions, action: HatsAction) {
   if (!opts.blocked) return
-  const why = await blockedBy(() => opts.blocked!(req))
+  const why = await blockedBy(() => opts.blocked!(req, { action }))
   if (why !== null) refuse(why, 409, 'blocked')
 }
 
@@ -199,7 +191,7 @@ function refuseCrossSite(req: PayloadRequest) {
 async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<SwitchResult> {
   refuseCrossSite(req)
   const { opts, full, state, person } = await actor(req)
-  await blockedReason(req, opts)
+  await blockedReason(req, opts, 'switch')
   const current = String(full.id)
   const to = body.account == null || body.account === '' ? current : String(body.account)
   // Only an id exactly as the account has it. Anything else answers as an account that isn't linked, before any query.
@@ -218,6 +210,8 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
   // Direct login refuses an unverified account when the collection verifies emails, so a switch does too.
   const usersAuth = req.payload.collections[opts.users as never]!.config.auth
   if (to !== current && usersAuth.verify && (target as { _verified?: unknown })._verified === false) refuse('That account’s email isn’t confirmed yet.', 403, 'unverified')
+  // An account the host says can't be in a set can't be switched into either, whatever its row says.
+  if (to !== current && !(await mayBeLinked(opts, req, target!))) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
   const { linked } = await linkedAccounts(req, current)
   const s = await sessionBySid(req.payload, state.sid, req)
   const ownHats = opts.hatsOf(full)
@@ -335,15 +329,34 @@ const pendingCap = (opts: ResolvedHatsOptions) => opts.maxLinked * 2
 /** What a request's unique `holds` is: the account invited, or a value of its own that holds nothing. */
 const holdFor = (account: HatsUser | null) => (account ? `account:${String(account.id)}` : `none:${newToken()}`)
 
-const requestLink: Endpoint = {
-  path: '/hats/link',
-  method: 'post',
-  handler: async (req) => {
-    await addDataAndFileToRequest(req)
-    const { opts, full } = await actor(req)
-    await blockedReason(req, opts)
+/** What a link request came to. The answer is the same whatever the address, so it says nothing about it. */
+export type LinkRequestResult = { ok: true; reason: 'linkSent'; message: string } | Refusal
+
+/** Turns the refusals a core throws into a result, so the exported functions never throw for one. */
+async function asResult<T extends { ok: true }>(req: PayloadRequest, what: string, run: () => Promise<T>): Promise<T | Refusal> {
+  try {
+    return await run()
+  } catch (error) {
+    if (error instanceof APIError) {
+      const reason = (error.data as { reason?: unknown } | undefined)?.reason
+      return { ok: false, status: error.status, reason: typeof reason === 'string' ? reason : 'failed', message: error.message }
+    }
+    req.payload?.logger?.warn({ err: error }, `Hats: ${what} refused after an unexpected error`)
+    return { ok: false, status: 500, reason: 'failed', message: 'That didn’t work. Try again.' }
+  }
+}
+
+/**
+ * The one link request, shared by POST /api/hats/link and `requestLink`. It acts only for `req.user`, has no option
+ * that skips a check, and never throws for a refusal.
+ */
+export const runRequestLink = (req: PayloadRequest, input: { email?: unknown } | null | undefined): Promise<LinkRequestResult> => asResult(req, 'a link request', () => linkCore(req, input ?? {}))
+
+async function linkCore(req: PayloadRequest, input: { email?: unknown }): Promise<{ ok: true; reason: 'linkSent'; message: string }> {
+    const { opts, full } = await actor(req, 401)
+    await blockedReason(req, opts, 'link')
     if (!opts.canApproveLinks) refuse('Linking accounts isn’t turned on here.', 403, 'linkingOff')
-    const email = String((req.data as { email?: unknown } | undefined)?.email ?? '').trim().toLowerCase()
+    const email = String(typeof input.email === 'string' ? input.email : '').trim().toLowerCase()
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) refuse('Enter the other account’s email address.', 400, 'enterEmail')
     // Refused unless the site's limit answers exactly true (a throw, false or any other answer is a no): nothing is recorded or sent.
     if (opts.limit && !(await exactlyTrue(() => opts.limit!({ req, user: full, email })))) refuse('Too many link requests. Try again later.', 429, 'tooMany')
@@ -364,10 +377,13 @@ const requestLink: Endpoint = {
         if ((swept as { errors?: unknown[] }).errors?.length) req.payload.logger.warn({ msg: 'Hats: some expired link requests were not removed; a later request retries' })
     })
     const mine = await membershipOf(req, me)
-    const already = mine ? (await members(req, idOf(mine.link))).length : 0
-    if (already + (mine ? 1 : 2) > opts.maxLinked) {
+    const set = mine ? idOf(mine.link) : null
+    // The asker's side of the shared check, with one seat kept for the account they named. It depends only on the
+    // asker, so its answer says nothing about the address.
+    const own = await checkLink(req.payload, opts, { req, set, members: mine ? [full] : [], joining: mine ? [] : [full], slots: 1 })
+    if (!own.ok) {
       await answer
-      refuse(`A set can hold at most ${opts.maxLinked} accounts.`, 400, 'setFull')
+      refuse(own.message, own.status, own.reason)
     }
     const open = await req.payload.count({ collection: REQUESTS as never, where: { requestedBy: { equals: me } }, overrideAccess: true, req })
     if (open.totalDocs >= pendingCap(opts)) {
@@ -378,7 +394,9 @@ const requestLink: Endpoint = {
     const work = async () => {
       const { docs } = await req.payload.find({ collection: opts.users as never, where: { email: { equals: email } }, limit: 1, depth: 0, overrideAccess: true, pagination: false, req })
       const found = docs[0] as HatsUser | undefined
-      let target = found && String(found.id) !== me && !(await membershipOf(req, String(found.id))) ? found : null
+      // The whole shared check, now with the account named: one that is already linked, disabled or not allowed in a
+      // set gets no invitation, and the asker sees what they see for any address.
+      let target = found && String(found.id) !== me && (await checkLink(req.payload, opts, { req, set, members: mine ? [full] : [], joining: mine ? [found] : [full, found] })).ok ? found : null
       // One record for every request, with the same fields. Only a real invitation's token can ever be used.
       const token = newToken()
       const hours = opts.confirmHours
@@ -438,9 +456,20 @@ const requestLink: Endpoint = {
     trackWork(done)
     await answer
     if (!finished) void done.then(() => req.payload.logger.info('Hats: a link request finished after its answer. Raise linkAnswerMs if this repeats.'))
-    return json({ ok: true, reason: 'linkSent', message: SENT }, 202)
+    return { ok: true, reason: 'linkSent', message: SENT }
+}
+
+const requestLink: Endpoint = {
+  path: '/hats/link',
+  method: 'post',
+  handler: async (req) => {
+    await addDataAndFileToRequest(req)
+    const result = await runRequestLink(req, (req.data ?? {}) as { email?: unknown })
+    if (result.ok) return json(result, 202)
+    return refuse(result.message, result.status, result.reason)
   },
 }
+
 
 const page = (title: string, body: string, status = 200) =>
   new Response(
@@ -477,6 +506,9 @@ const confirm: Endpoint = {
     const bad = () => page('That link didn’t work', '<p>It may have expired or been used already. Ask again from your account page.</p>', 400)
     if (!token) return bad()
     const opts = hatsOptions(req.payload)
+    // A confirmation is a write, so the host's `blocked` is asked. A refusal leaves the token unused.
+    const why = opts.blocked ? await blockedBy(() => opts.blocked!(req, { action: 'confirm' })) : null
+    if (why !== null) return page('Not right now', `<p>${esc(why)}</p>`, 409)
     const hash = hashToken(token)
     const thanks = () => page('Confirmed', '<p>Thanks. Once every account in the link is confirmed, an administrator reviews it. You can close this page.</p>')
 
@@ -485,7 +517,8 @@ const confirm: Endpoint = {
     const m = docs[0] as unknown as { id: string; link: unknown; user: unknown; status: string; tokenExpires?: string } | undefined
     if (m) {
       if (m.status !== 'requested' || !m.tokenExpires || new Date(m.tokenExpires).getTime() < Date.now()) return bad()
-      if ((await members(req, idOf(m.link))).length > opts.maxLinked) return bad()
+      const self = await loadUser(req, idOf(m.user))
+      if (!self || !(await checkLink(req.payload, opts, { req, set: idOf(m.link), members: [self], joining: [] })).ok) return bad()
       await asPlugin(req, () =>
         req.payload.update({ collection: MEMBERS as never, id: m.id, data: { status: 'confirmed', confirmedAt: new Date().toISOString(), tokenHash: null, tokenExpires: null } as never, overrideAccess: true, req }),
       )
@@ -509,7 +542,7 @@ const confirm: Endpoint = {
     if (by === account) return bad()
     const asker = await loadUser(req, by)
     const invited = await loadUser(req, account)
-    if (!asker || !invited || (await membershipOf(req, account))) return bad()
+    if (!asker || !invited) return bad()
     const mine = await membershipOf(req, by)
     const existing = mine ? idOf(mine.link) : null
     // The invitation was for the asker's set as it was then. A set the asker started since, from another of their own
@@ -519,7 +552,8 @@ const confirm: Endpoint = {
       const started = was === null && existing ? ((await req.payload.findByID({ collection: LINKS as never, id: existing, depth: 0, overrideAccess: true, disableErrors: true, req })) as { requestedBy?: unknown } | null) : null
       if (!started || idOf(started.requestedBy) !== by) return bad()
     }
-    if (existing && (await members(req, existing)).length + 1 > opts.maxLinked) return bad()
+    // The shared check again, on what is true now: either account may have been linked, disabled or ruled out since.
+    if (!(await checkLink(req.payload, opts, { req, set: existing, members: mine ? [asker] : [], joining: mine ? [invited] : [asker, invited] })).ok) return bad()
 
     const made: { link?: string; rows: string[]; own?: string } = { rows: [] }
     try {
@@ -548,6 +582,9 @@ const confirm: Endpoint = {
           made.own = own
         }
       })
+      // Two confirmations into one set can both pass the check a moment apart. Each reads the set again after its
+      // write and takes its own rows back if the set is over the limit.
+      if (await overFull(req.payload, opts, existing ?? made.link!, req)) throw new Error('Hats: the set filled up while this confirmation was being written')
       // The site's own callbacks run after the plugin's writes, with its mark off the request.
       if (made.own) {
         const own = made.own
@@ -577,14 +614,7 @@ const confirm: Endpoint = {
   },
 }
 
-/** Whether `v` is an account id written the one way the users collection writes its ids. */
-function exactId(req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown): boolean {
-  if (typeof v !== 'string' && typeof v !== 'number') return false
-  const s = String(v)
-  const type = (req.payload.collections as Record<string, { customIDType?: string } | undefined>)[opts.users]?.customIDType ?? req.payload.db.defaultIDType
-  if (type === 'number') return /^(0|-?[1-9]\d{0,15})$/.test(s) && Number.isSafeInteger(Number(s))
-  return typeof v === 'string' && s.length > 0 && s.length <= 256 && s.trim() === s
-}
+const exactId = (req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown) => exactAccountId(req.payload, opts, v)
 
 /** POST /api/hats/unlink { account? }: take an account (default: the acting one) out of the set. Self-serve, at once. */
 const unlink: Endpoint = {
@@ -592,8 +622,8 @@ const unlink: Endpoint = {
   method: 'post',
   handler: async (req) => {
     await addDataAndFileToRequest(req)
-    const { opts, full, person } = await actor(req)
-    await blockedReason(req, opts)
+    const { opts, full, person } = await actor(req, 401)
+    await blockedReason(req, opts, 'unlink')
     const me = String(full.id)
     const asked = (req.data as { account?: unknown } | undefined)?.account ?? me
     const notInSet = () => refuse('That account isn’t in your linked set.', 404, 'notInSet')

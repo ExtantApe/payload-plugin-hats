@@ -2,6 +2,22 @@
 
 Newest first.
 
+## 2026-12-02: the shared link check, linkTrusted, canBeLinked, blocked's action
+
+Suite: 225 tests before, 319 after.
+
+- New promises: one check behind the request, both confirmations, the approval and `linkTrusted`; `linkTrusted` is server-only and leaves nothing changed when it refuses; `canBeLinked` and `disable.isDisabled` fail closed; `blocked` is told the action and is asked before a confirmation; a set never passes `maxLinked`, also when links arrive together; the collections stay closed to outside writes.
+- Always covered (access, refusals, fail closed), all in `test/linking.test.ts`, on MongoDB with and without transactions. Each README table row has a test named "row:" that checks status, reason and an unchanged snapshot of sets, rows, requests, session records and accounts:
+  - Any call: "row: any call without a signed-in account in a Hats session is refused (signIn 401)".
+  - Any write: "row: any write goes ahead only when blocked answers null (blocked 409)", four answers, across request, unlink, confirmation and switch, plus the action names and a one-argument hook.
+  - `requestLink`: "row: requestLink" (`linkingOff`, `tooMany`, `setFull`, the asker's `notLinkable` and `disabled`, an invitee answered like an unknown address with the same mail and records, five not-true answers).
+  - `linkTrusted`: "row: linkTrusted" (nine refusals, bad input, five not-true `canBeLinked` answers, four not-false `isDisabled` answers, no endpoint, collection creates, updates and deletes still refused).
+  - Switch: "row: a switch into an account canBeLinked refuses is refused (notAvailable 403)".
+  - Hooks that throw: "row: a host hook that throws never lets a link through".
+- Covered, behavior: "the same refusal through every way of linking" (a ruled-out account, a disabled account and a full set through each path); a trusted link writes approved rows, joins a shared set and approves waiting rows; `getLinkedSet`.
+- Covered, races with a real overlap: two trusted links and two confirmations into the last seat, with every write held until both callers finished their checks; three parallel trusted links into one seat, five rounds; one account in two trusted links at once.
+- Gaps skipped: SQL adapters (the new code uses Payload's Local API and one `db.updateOne`, as existing code does; the main suite's SQLite run by hand wasn't repeated); a host transaction passed in on `req` (the code path is the same as no transaction started here, with the manual take-back); Postgres row locking under the set touch.
+
 ## 2026-12-02: hook wrappers carry the original
 
 - New promises: every foreign hook is still wrapped to run with the marks off; each wrapper carries `Symbol.for('extantape.hook.original')` pointing at the root original, also after double wrapping; own hooks are left alone; a marker that loops back, in one function or a circle, doesn't hang startup.

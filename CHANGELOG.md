@@ -4,7 +4,7 @@
 
 - The note kept across a switch is read more carefully. A good note is still returned when the browser refuses to remove it (storage blocked). Stored JSON that isn't a note (`null`, a number, a list, an object without a hat) is removed on purpose instead of by way of an error, so a bad note never stays behind.
 
-Tested: 2 new tests (TOTAL in all) under node, with made-up notes and a fake in-memory storage that throws. Not tested: a real browser with storage blocked.
+Tested: 2 new tests (227 in all) under node, with made-up notes and a fake in-memory storage that throws. Not tested: a real browser with storage blocked.
 
 ## 0.6.1 (2026-12-02)
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (0.6.1 candidate)
+
+- **Security release: no.** Every hook that isn't the plugin's is still wrapped to run with the marks off, and no safety rule changes. Each wrapper now carries `Symbol.for('extantape.hook.original')`, pointing at the hook it wraps (the root original, if it was wrapped twice), so another plugin that finds its own hooks by identity, such as Playlists, can still recognize them behind the wrapper.
+  - A marker that points back at itself, or in a circle, no longer hangs startup: the walk stops at the first repeat.
+  - Tested: wrappers carry the symbol, point at the root, and still unmark. Not tested: Playlists running against this build together.
+
 ## 0.6.0 (2026-11-29)
 
 - **This is not a security release. A host needs to do nothing unless it uses the new `hidden` option.** Without `hidden` on any hat, the plugin answers, switches and draws the switch exactly as 0.5.0 does. While the version is 0.x, a range like `^0.5.0` doesn't install 0.6.0.

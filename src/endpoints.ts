@@ -189,6 +189,18 @@ function refuseCrossSite(req: PayloadRequest) {
   if (fetchSite != null && fetchSite !== 'same-origin') refuse('Switching must come from this site.', 403, 'crossSite')
 }
 
+/**
+ * What Payload's own login would turn an account away for: a lock that hasn't run out, or an email not yet confirmed
+ * when the collection verifies emails. The switch and `accountToSignIn` both read it here, so they can't drift.
+ */
+export function loginBar(payload: PayloadRequest['payload'], opts: ResolvedHatsOptions, account: HatsUser): 'locked' | 'unverified' | null {
+  const lockUntil = (account as { lockUntil?: unknown }).lockUntil
+  if (lockUntil != null && new Date(lockUntil as string).getTime() > Date.now()) return 'locked'
+  const auth = payload.collections[opts.users as never]!.config.auth
+  if (auth.verify && (account as { _verified?: unknown })._verified === false) return 'unverified'
+  return null
+}
+
 async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<SwitchResult> {
   refuseCrossSite(req)
   const { opts, full, state, person } = await actor(req)
@@ -205,12 +217,10 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
   }
   const target = to === current ? full : await loadUser(req, to)
   if (!target) refuse('That account isn’t linked to this one.', 403, 'notLinked')
-  // Direct login refuses a locked account, so a switch into one is refused too.
-  const lockUntil = to === current ? null : (target as { lockUntil?: unknown }).lockUntil
-  if (lockUntil != null && new Date(lockUntil as string).getTime() > Date.now()) refuse('That account is locked. Try again later.', 403, 'locked')
-  // Direct login refuses an unverified account when the collection verifies emails, so a switch does too.
-  const usersAuth = req.payload.collections[opts.users as never]!.config.auth
-  if (to !== current && usersAuth.verify && (target as { _verified?: unknown })._verified === false) refuse('That account’s email isn’t confirmed yet.', 403, 'unverified')
+  // Direct login refuses a locked or unverified account, so a switch into one is refused too.
+  const bar = to === current ? null : loginBar(req.payload, opts, target!)
+  if (bar === 'locked') refuse('That account is locked. Try again later.', 403, 'locked')
+  if (bar === 'unverified') refuse('That account’s email isn’t confirmed yet.', 403, 'unverified')
   // An account the host calls disabled, or can't answer for, is never switched into, with or without a remembered code.
   const off = async (account: HatsUser | null = target) => !account || (await disabledState(opts, req, account)) !== 'no'
   if (await off()) refuse('That account is disabled.', 403, 'disabled')

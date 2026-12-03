@@ -186,9 +186,23 @@ export type HatsEvent =
   | { type: 'decoupled'; payload: Payload; link: string; accounts: string[]; by: string }
   | { type: 'accounts-disabled'; payload: Payload; accounts: string[]; by: string; reason: string | null }
   | { type: 'linked-trusted'; payload: Payload; link: string; accounts: string[]; /** The account that vetted the link, or null for the host itself. */ by: string | null }
+  | {
+      type: 'sign-in-account'
+      req: PayloadRequest
+      /** The account the caller is acting as. */
+      from: string
+      /** The linked account `accountToSignIn` answered for. */
+      account: string
+      /** That account's own default hat, or null when it has no hats. */
+      hat: string | null
+      /** The account the caller signed in with. */
+      via: string
+      /** Whether that hat still needs a code. */
+      needsStepUp: boolean
+    }
 
 /** What a call to the host's `blocked` hook is about. */
-export type HatsAction = 'list' | 'link' | 'confirm' | 'unlink' | 'decouple' | 'disable' | 'switch'
+export type HatsAction = 'list' | 'link' | 'confirm' | 'unlink' | 'decouple' | 'disable' | 'switch' | 'signIn'
 
 /** A refusal from the linked-accounts API: a stable `reason`, the HTTP status a route would answer, and English words. */
 export type Refusal = { ok: false; status: number; reason: string; message: string }

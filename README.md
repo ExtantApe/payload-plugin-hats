@@ -2,7 +2,7 @@
 
 Linked accounts and role hats for Payload. One person links their accounts and switches between them, and an account with several roles acts in one at a time. Switching up into a sensitive role asks for a second factor.
 
-**Status:** early, 0.x. All 427 tests pass. The server ones run against a real Payload 3.92 and MongoDB, with made-up roles and a fake second factor. The redesigned switch has unit tests for its order, gating, button markup, code screen and focus targets, and was run in a browser at 390 and 1280 px wide on a local copy of a site with made-up accounts: keyboard open, Escape, the focus trap, Cancel back to the hat, a one-tap switch and the note after it (that browser run was before the button and note changes below, and wasn't repeated). A real authenticator code wasn't tried with the new switch; the server refused the made-up code, as it should. It isn't in use on any site yet.
+**Status:** early, 0.x. All 446 tests pass. The server ones run against a real Payload 3.92 and MongoDB, with made-up roles and a fake second factor. The redesigned switch has unit tests for its order, gating, button markup, code screen and focus targets, and was run in a browser at 390 and 1280 px wide on a local copy of a site with made-up accounts: keyboard open, Escape, the focus trap, Cancel back to the hat, a one-tap switch and the note after it (that browser run was before the button and note changes below, and wasn't repeated). A real authenticator code wasn't tried with the new switch; the server refused the made-up code, as it should. It isn't in use on any site yet.
 
 ## What it does
 
@@ -16,6 +16,7 @@ Linked accounts and role hats for Payload. One person links their accounts and s
 - **Revocation.** Unlinking, deleting a row, losing a role or deleting an account ends every session switched into or through it. Switched sessions also re-check their set on every request. An ended session's record is kept, marked revoked, so a session that Payload writes back by accident (two writes to an account's sessions at once) stays signed out. Old records are deleted once their Payload session is gone, at most 50 per switch. A switched session whose signed-in account no longer exists is refused and ended, even if the clean-up after that account's delete didn't finish. If the database fails during that clean-up, or while an unlink dissolves a set, the call answers with an error. A single delete or unlink with a transaction is then undone; in other cases the account can be deleted with some of its link rows left (see the limits under Upgrading).
 - **Who may be linked.** Pass `canBeLinked` to say which accounts may be in a set at all, for example to keep young people's accounts out. It is asked for both accounts when a link is requested, again at each confirmation and at approval, by `linkTrusted`, and before a switch into another account. Leaving a set is never asked. With `disable.isDisabled`, an account your site has disabled can't be linked either. See **Linking from server code**.
 - **Account controls.** `listLinkedAccounts`, `unlinkAccount`, `decouple`, `disableAccount` and `disableAll` let a site list a person's linked accounts, take one out, dissolve a set and disable accounts from its own server code, with the plugin's checks. `canControlAccounts` says who may do that to other people's accounts, and `disable` says what disabled means on your site. An optional `audit` hook runs before a change is committed, so a change that can't be recorded isn't made. See **Listing, unlinking, decoupling and disabling**.
+- **Which account to sign in with.** `accountToSignIn` tells server code whether the person may sign in with a linked account, and which hat it would start in. It makes no session. See **Which account a person may sign in with**.
 - **Link limits.** Pass `limit` to rate-limit link requests. Key it by the email address as well as the person, so many accounts can't each ask for the same address. It must answer exactly `true` to allow one. Any other answer, or a throw, refuses the request with `tooMany` (429) and nothing is sent.
 
 Needs Payload sessions (`auth.useSessions`, on by default).
@@ -28,7 +29,7 @@ Needs Payload sessions (`auth.useSessions`, on by default).
 
 **Only `true` counts.** `canApproveLinks`, `canControlAccounts`, `canBeLinked`, `stepUp.available`, `stepUp.verify` and `limit` must answer exactly `true` (or a promise of it). `disable.isDisabled` is read the other way round: only an exact `false` means the account is in use, and `true`, any other answer or a throw counts as disabled. Anything else is a no: `false`, `1`, `'yes'`, an object such as `{ valid: false }`, or an error thrown or rejected. A refused step-up answers 403 (`setUpTwoStep` or `wrongCode`), a refused approval 403 and a refused link request 429 (`tooMany`), never a 500. If your verifier returns a result object, pass its flag: `verify: async (a) => (await check(a)).valid === true`.
 
-**Only `null` goes ahead.** `blocked(req, { action })` answers a reason or `null`. `action` says what is being asked for (`list`, `link`, `confirm`, `unlink`, `decouple`, `disable` or `switch`), so a hook can allow some and refuse others without reading the request's address. A hook that takes only `req` works as before. A non-empty string refuses switching, linking, unlinking, decoupling and disabling with 409 (`blocked`) and your reason. `null` or `undefined` goes ahead. Anything else, such as `''`, `false` or an object, and an error thrown or rejected, also refuses with 409 `blocked` and a general reason, never a 500.
+**Only `null` goes ahead.** `blocked(req, { action })` answers a reason or `null`. `action` says what is being asked for (`list`, `link`, `confirm`, `unlink`, `decouple`, `disable`, `switch` or `signIn`), so a hook can allow some and refuse others without reading the request's address. A hook that takes only `req` works as before. A non-empty string refuses switching, linking, unlinking, decoupling and disabling with 409 (`blocked`) and your reason. `null` or `undefined` goes ahead. Anything else, such as `''`, `false` or an object, and an error thrown or rejected, also refuses with 409 `blocked` and a general reason, never a 500.
 
 **Works with:**
 - **MFA:** MFA's `isOnFor` and `verify` make the `stepUp`. MFA's README has the two lines.
@@ -181,6 +182,31 @@ Write with the `req` you are given in `apply` and `audit`, so your writes join t
 
 **The step-up challenge.** `stepUp.available` and `stepUp.verify` also get `hat`, the hat being switched into. `stepUp.challenge({ req, user, hat, signedIn, set })` is optional: the plugin calls it at the one moment a switch is about to answer `needsCode` and no code came with the request, so a site that sends its code by email sends it exactly then. It isn't called when the hat is already worn, when a code is remembered, or when a code was given. If it throws, the switch is refused (`failed`, 500).
 
+## Which account a person may sign in with
+
+`accountToSignIn(payload, accountId, { req, defaultHat? })` answers one question for server code: may the person behind `req` sign in with this linked account, and which hat would it start in. It is a read. It writes nothing and makes no session, cookie or token, on a yes or on a no.
+
+```ts
+const result = await accountToSignIn(payload, accountId, { req, defaultHat: storedDefaultFor(accountId) })
+// { ok: true, account, hat, via, needsStepUp } or { ok: false, reason }
+```
+
+- **Who is asking.** The caller is `req.user`, so pass the person's own signed-in request. Without it the answer is `signIn`. `via` is the account they signed in with, which differs from the account they are acting as after a switch.
+- **Which accounts.** Only an account with an approved row in the same set as the account the caller is acting as. Both rows are read from the database on every call, so an answer never outlives an unlink. The caller's own account is refused (`sameAccount`). An account in another set, one still waiting, one that doesn't exist and an id that isn't exact all answer `notLinked`.
+- **Masquerading.** `blocked` is asked first, with the action `signIn`. A hook that refuses while someone is viewing as another person refuses this too (`blocked`).
+- **The same checks as linking and login.** The shared link check runs on the caller and the target, so a disabled account (`disabled`), one `canBeLinked` rules out (`notLinkable`) and a set over `maxLinked` (`setFull`) are refused. An account Payload's own login would turn away is refused too (`locked`, `unverified`), by the same code the switch uses.
+- **The hat is the target account's own.** The plugin stores no default hat, so pass yours as `defaultHat`. It is used when the account holds it and it is offered. A default the account no longer holds, one it never held and a hidden one all fall to the account's narrowest hat, as does no default at all. The hat worn on the caller's account plays no part, so nothing is gained by asking from a wider hat. An account with no hats answers `hat: null`. An account whose narrowest hat is hidden is refused (`chooseHat`), as a switch that names no hat is.
+- **A sensitive hat still needs its code.** When the hat would ask for a code in a switch, the answer is `ok: true` with `needsStepUp: true`. It uses the switch's own rule, `stepUpWhen` and a remembered code included, so the two agree. The helper sends no code and calls no `stepUp` hook. The only way to a session is `switchSession` or `POST /hats/switch`, which run every check again and ask for the code, so the step can't be skipped.
+- **It doesn't throw for a refusal.** An error from one of your hooks is a refusal too (`failed`).
+- **`onEvent`** gets `{ type: 'sign-in-account', req, from, account, hat, via, needsStepUp }` for each yes. Best effort, like the other events.
+
+**The reason is for server code only.** The plugin adds no endpoint for this. If you put a route on top, send `signInAnswer(result)` and nothing else: it gives every refusal the same status and body (403, `notAvailable`), whatever the reason, and leaves `via` out of a yes. A route that passed the reason on would tell a caller who is linked to whom.
+
+```ts
+const { status, body } = signInAnswer(await accountToSignIn(payload, accountId, { req }))
+return Response.json(body, { status })
+```
+
 ## What is refused
 
 Every row fails closed. A hook that throws, or answers anything but the exact value, counts as a no.
@@ -203,6 +229,16 @@ Every row fails closed. A hook that throws, or answers anything but the exact va
 | Any switch into a disabled account | Never | `disabled` 403 (new, from `isDisabled`) |
 | Switch into an account `canBeLinked` refuses | Never | `notAvailable` 403 |
 | Host hook (audit, apply, blocked) throws | Never goes ahead | `auditFailed` 500, `failed` 500, `blocked` 409 |
+| `accountToSignIn` without the caller's own signed-in request | Never | `signIn` |
+| `accountToSignIn` for an account that isn't approved in the caller's set | Never. An account in another set, one still waiting and no account answer the same | `notLinked` |
+| `accountToSignIn` for the caller's own account | Never | `sameAccount` |
+| `accountToSignIn` while `blocked` says no, as while masquerading | Never | `blocked` |
+| `accountToSignIn` after an unlink | Never: the link is read on every call | `notLinked` |
+| `accountToSignIn`, the hat | The target account's own default. One it no longer holds falls to its narrowest hat | `chooseHat` when that hat is hidden |
+| `accountToSignIn`, a sensitive hat | Answered `needsStepUp: true`, with no session | (the switch asks for the code: `needsCode` 401) |
+| `accountToSignIn` for a disabled, ruled-out or locked account | Never | `disabled`, `notLinkable`, `locked`, `unverified`, `setFull` |
+| `accountToSignIn`, a host hook throws | Never goes ahead | `notLinkable`, `blocked`, `failed` |
+| A route's answer for `accountToSignIn` | `signInAnswer` gives every refusal the same answer | `notAvailable` 403 |
 
 What the table leaves to the rows around it:
 
@@ -215,6 +251,7 @@ What the table leaves to the rows around it:
 - **`disableAccount`, `disableAll`** answer `disableOff` (403) to a controller when `disable.apply` isn't set, and `notFound` (404) for an id that is no account. `disableAll` on an account that isn't approved in a set disables that one account, since a link nobody approved isn't a link yet.
 - **Protected accounts.** `disable.protect` is read the careful way round: only an exact `false` leaves an account open to a disable. `true`, any other answer and a throw protect it, and one protected account among several refuses the whole call. Without `protect` no account is protected.
 - **Any switch into a disabled account** covers a hat change on a disabled account as well. The account is read again after the new session is made, so a switch and a disable at the same moment leave no session behind.
+- **`accountToSignIn`** refusals carry a reason and nothing else: no status and no message, since they aren't for a browser. `signInAnswer` is what a route sends.
 - **Host hooks.** A throw from `canBeLinked` is `notLinkable`, from `isDisabled` is `disabled`, from `canControlAccounts` is `notAllowed`, from `protect` is `protectedAccount`, and from `stepUp.challenge` is `failed`.
 
 ## Upgrading from 0.6.1 (unreleased)
@@ -232,6 +269,7 @@ No new collections or fields, so there is no migration and no types to regenerat
 9. `POST /hats/unlink` answers `{ ok, account, signedOut }`; `account` is new. It runs in a transaction where the database has them, and with transactions two unlinks of one account at the same moment give one `notInSet`.
 10. `stepUp.available` and `stepUp.verify` get `hat` as well. Nothing to change in a hook that ignores it.
 11. Two new endpoints, `GET /hats/accounts` and `POST /hats/decouple`. Both act only for the signed-in account and ask `blocked` as described above.
+12. `blocked` can be asked with a new action, `signIn`, and `onEvent` has a new type, `sign-in-account`. Both happen only when your own code calls `accountToSignIn`.
 
 ## Upgrading from 0.4.0
 

@@ -12,6 +12,8 @@ export { applyHat, cleanupSessions, revokeSessions } from './sessions.js'
 export { LINKS, MEMBERS, REQUESTS, SESSIONS } from './types.js'
 export { getLinkedSet, HatsRefusal, linkTrusted } from './linking.js'
 export type { LinkedSet, LinkTrustedInput, LinkTrustedResult } from './linking.js'
+export { accountToSignIn, signInAnswer } from './signin.js'
+export type { AccountToSignInOptions, AccountToSignInResult, SignInAnswer } from './signin.js'
 export type { DecoupleResult, DisableInput, DisableResult, LinkedAccount, LinkedAccountsResult, LinkRequestResult, SwitchInput, SwitchResult, UnlinkResult }
 
 /**

@@ -2,6 +2,27 @@
 
 Newest first.
 
+## 2026-12-02: accountToSignIn
+
+Suite: 427 tests before, 446 after.
+
+- New promises: the helper answers only for an approved account in the caller's set, read on every call; it is refused for the caller's own account, without the caller's request and while `blocked` says no; the hat is the target's own and never the caller's; a sensitive hat answers `needsStepUp` with no session; it writes nothing and issues nothing; a refusal carries a reason only, and `signInAnswer` gives a route one answer for all of them; the plugin adds no endpoint for it.
+- Always covered (access, refusals, fail closed), all in `test/signin.test.ts`. Each new table row has a test named "row:" that checks the result is exactly `{ ok: false, reason }`, and an unchanged snapshot of sets, rows, requests, session records, accounts and Payload sessions, with no event and no code challenge:
+  - No caller: "row: without the caller’s own signed-in request it is refused (signIn)", six kinds of call.
+  - Not approved: "row: an account whose row, or the caller’s own, is not approved is refused (notLinked)".
+  - Another set: "row: an account in another set, in no set, or that is no account is refused the same way (notLinked)", nine ids that aren't exact.
+  - Own account: "row: the caller’s own account is refused (sameAccount)", in a switched session too.
+  - Masquerade: "row: while blocked says no, as a host does while masquerading, it is refused (blocked)", four answers, and the action name.
+  - Stale read: "row: the link is read on every call, so an answer never outlives an unlink (notLinked)", on one request object, after an unlink and after a row deleted straight from the database.
+  - Removed hat: "row: the hat is the target account’s own default, and a default it no longer holds falls to the narrowest", three tests, with the caller wearing a wider and a different hat.
+  - Step-up: "row: a sensitive default hat answers needsStepUp with no session, and only the switch, with its code, makes one".
+  - Other accounts: "row: an account the shared link check or Payload’s own login turns away is refused (disabled, notLinkable, locked)".
+  - Hooks: "row: a host hook that throws is a refusal, never a throw".
+  - A route's answer: "row: signInAnswer gives a browser the one same answer for every refusal".
+- Covered, behavior: the yes answer and its `sign-in-account` event with `via` and `hat`; `via` from a switched session; "opens no door".
+- Changed tests: none. The switch's locked and unverified tests in `test/hats.test.ts` now run through the shared `loginBar` and pass as they were.
+- Gaps skipped: `unverified` and `setFull` through the helper (`unverified` is one function shared with the switch, which tests it; `setFull` needs a set already over `maxLinked`, which the shared check's own tests cover); `stepUpWhen` with the helper (it calls the switch's `needsStepUp`, tested there); MongoDB without transactions and SQL (the helper only reads); response timing, which isn't made equal and the README doesn't promise.
+
 ## 2026-12-02: listing, unlinking, decoupling, disabling, audit and the step-up challenge
 
 Suite: 319 tests before, 427 after.

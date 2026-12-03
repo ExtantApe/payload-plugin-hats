@@ -1,9 +1,9 @@
 import type { Payload, PayloadRequest } from 'payload'
 
-import { blockedBy } from './access.js'
+import { blockedBy, CANT_CHECK } from './access.js'
 import { approvalRefusal } from './approval.js'
 import { exactId, labelOf, loadUser, members, membershipOf } from './endpoints.js'
-import { asPlugin, changeWhere, DISSOLVING, hatsOptions, idOf, newToken, relId, removeWhere, serial, tell, withMark } from './state.js'
+import { asPlugin, DISSOLVING, hatsOptions, idOf, newToken, relId, removeWhere, serial, tell, withMark } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, type HatsEvent, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 /** Why `linkAccounts` or `approveLink` refused. Each comes with a fixed status; see the README for the table. */
@@ -53,19 +53,63 @@ const MESSAGES = {
   otherSet: 'That account is already in another linked set.',
   notConfirmed: 'That account isn’t waiting for approval.',
   failed: 'Linking didn’t work. Try again.',
+  /** The site's `blocked` check failed or gave an answer that isn't a reason: the link version of the switch's wording. */
+  cantCheck: 'Linking isn’t available right now. Try again later.',
+  /** `req.transactionID` names a transaction the database adapter no longer has open. */
+  txGone: 'The request’s transaction has already ended, so nothing was linked. Start a new transaction and try again.',
+  /** A database error during the call made Payload end the request's transaction. */
+  txEnded: 'Linking didn’t work, and the database ended the request’s transaction, so every earlier write in it was rolled back too.',
 }
 const setFullMessage = (opts: ResolvedHatsOptions) => `A set can hold at most ${opts.maxLinked} accounts.`
 const RANK: Record<LinkRowStatus, number> = { requested: 0, confirmed: 1, approved: 2 }
 
 /** Runs a server link, turning every refusal and every unexpected error into a result. Never throws. */
 async function settle(req: PayloadRequest, what: string, fn: () => Promise<LinkResult>): Promise<LinkResult> {
+  let before: TxState = 'none'
+  let result: LinkResult
   try {
-    return await fn()
+    before = await txState(req)
+    // A transaction rolled back already: anything written now would land outside it, so nothing is.
+    if (before === 'gone') return refusal('failed', MESSAGES.txGone)
+    result = await fn()
   } catch (error) {
-    if (error instanceof Refused) return error.result
-    req.payload?.logger?.warn({ msg: `Hats: ${what} failed after an unexpected error` })
-    return refusal('failed', MESSAGES.failed)
+    if (error instanceof Refused) result = error.result
+    else {
+      req.payload?.logger?.warn({ msg: `Hats: ${what} failed after an unexpected error` })
+      result = refusal('failed', MESSAGES.failed)
+    }
   }
+  // Payload aborts a transaction on a database error inside it and clears `req.transactionID`, taking the host's
+  // earlier writes with it. The answer says so, so the host doesn't carry on as if its own writes still stood.
+  if (!result.ok && result.reason === 'failed' && before === 'live' && (await txState(req).catch(() => 'gone' as const)) !== 'live') {
+    req.payload?.logger?.warn({ msg: `Hats: ${what} failed and the request's transaction was ended` })
+    return refusal('failed', MESSAGES.txEnded)
+  }
+  return result
+}
+
+type TxState = 'none' | 'live' | 'gone' | 'unknown'
+
+/**
+ * Whether the transaction `req` names is still open. Payload's adapters keep their open transactions in
+ * `payload.db.sessions` by id and drop one at commit or rollback, then write with no transaction for an id they don't
+ * hold. An adapter without that list can't be checked (`unknown`), and the call goes ahead as before.
+ */
+async function txState(req: PayloadRequest): Promise<TxState> {
+  const raw = (req as { transactionID?: unknown }).transactionID
+  const id = raw instanceof Promise ? await raw : raw
+  if (id == null || id === '') return 'none'
+  const sessions = (req.payload?.db as { sessions?: unknown } | undefined)?.sessions
+  if (!sessions || typeof sessions !== 'object') return 'unknown'
+  const session = (sessions as Record<string, { inTransaction?: () => boolean } | undefined>)[String(id)]
+  if (!session) return 'gone'
+  if (typeof session.inTransaction === 'function' && !session.inTransaction()) return 'gone'
+  return 'live'
+}
+
+/** Refuses when the request had an open transaction and it has ended since, so no row is written outside it. */
+async function stillOpen(req: PayloadRequest, had: TxState) {
+  if (had === 'live' && (await txState(req)) !== 'live') refuse('failed', MESSAGES.txEnded)
 }
 
 /** Linking on, and the site's `blocked` allowing it, read exactly as the endpoints read them. */
@@ -74,7 +118,7 @@ async function gate(req: PayloadRequest, opts: ResolvedHatsOptions) {
   if (opts.blocked) {
     const ask = opts.blocked
     const why = await blockedBy(() => ask(req))
-    if (why !== null) refuse('blocked', why)
+    if (why !== null) refuse('blocked', why === CANT_CHECK ? MESSAGES.cantCheck : why)
   }
 }
 
@@ -93,10 +137,17 @@ const actingId = (req: PayloadRequest, opts: ResolvedHatsOptions) => {
   return u && u.collection === opts.users ? u.id : null
 }
 
-/** Removes the rows and set a call made, under the dissolving mark so the set isn't dissolved part way. */
-async function undo(req: PayloadRequest, made: { link?: string; rows: string[] }) {
+type Made = { link?: string; rows: string[]; released: Array<{ id: string; data: Record<string, unknown> }> }
+
+/**
+ * Removes the rows and set a call made, under the dissolving mark so the set isn't dissolved part way, and puts back
+ * any invitation it released. Invitations go back first, so a failure there still leaves the rows to the caller's
+ * `failed` answer and `checkLinks`.
+ */
+async function undo(req: PayloadRequest, made: Made) {
   await withMark(req, DISSOLVING, () =>
     asPlugin(req, async () => {
+      for (const r of made.released) await req.payload.update({ collection: REQUESTS as never, id: r.id, data: r.data as never, overrideAccess: true, req })
       for (const id of made.rows) await removeWhere(req.payload, { collection: MEMBERS as never, where: { id: { equals: id } }, overrideAccess: true, req })
       if (made.link) await removeWhere(req.payload, { collection: LINKS as never, where: { id: { equals: made.link } }, overrideAccess: true, req })
     }),
@@ -115,6 +166,12 @@ const rowsOf = async (req: PayloadRequest, users: HatsUser[]) => {
 const fire = (req: PayloadRequest, event: HatsEvent) => tell(req.payload, req, event)
 
 /**
+ * Fires a call's events side by side. Each handler is called in order, and each wait is bounded by `tell`, so a
+ * handler that hangs holds the call for one bound at most, however many events there are.
+ */
+const fireAll = (req: PayloadRequest, events: HatsEvent[]) => Promise.all(events.map((e) => fire(req, e)))
+
+/**
  * Approves one confirmed row as `req.user`. Shared by `approveLink` and a repeat `linkAccounts` that asks for
  * approval. The approval rule is the admin form's (`approvalRefusal`), run before the write; the count runs again
  * after it, so two approvals racing for the last place can't both stay.
@@ -124,8 +181,10 @@ async function approveRow(req: PayloadRequest, opts: ResolvedHatsOptions, row: R
   const refused = await approvalRefusal(req, opts, { link, approving: 1, except: String(row.id) })
   if (refused) refuse(refused.reason, refused.message)
   const by = actingId(req, opts)!
+  const had = await txState(req)
   await serial(req, () =>
     asPlugin(req, async () => {
+      await stillOpen(req, had)
       await req.payload.update({ collection: MEMBERS as never, id: row.id, data: { status: 'approved', approvedBy: relId(req.payload, opts.users, by), approvedAt: new Date().toISOString() } as never, overrideAccess: true, req })
       const approved = await req.payload.count({ collection: MEMBERS as never, where: { and: [{ link: { equals: link } }, { status: { equals: 'approved' } }] }, overrideAccess: true, req })
       if (approved.totalDocs > opts.maxLinked) {
@@ -140,12 +199,18 @@ async function approveRow(req: PayloadRequest, opts: ResolvedHatsOptions, row: R
 async function linkCore(req: PayloadRequest, input: LinkInput): Promise<LinkResult> {
   const opts = hatsOptions(req.payload)
   await gate(req, opts)
+  const approve = input.approve === true
+  // Who approves is checked before anything about the accounts, as in `approveLink`, so a caller who can't approve
+  // learns nothing about them from the answer. The checks that need the set run below.
+  if (approve) {
+    const notYou = await approvalRefusal(req, opts, { link: null, approving: 0 })
+    if (notYou) refuse(notYou.reason, notYou.message)
+  }
   const account = await accountFor(req, opts, input.account)
   const other = await accountFor(req, opts, input.with)
   const a = String(account.id)
   const w = String(other.id)
   if (a === w) refuse('sameAccount', MESSAGES.sameAccount)
-  const approve = input.approve === true
   const want: LinkRowStatus = approve ? 'approved' : 'confirmed'
 
   const mineA = await membershipOf(req, a)
@@ -172,7 +237,8 @@ async function linkCore(req: PayloadRequest, input: LinkInput): Promise<LinkResu
   }
 
   const by = actingId(req, opts)
-  const made: { link?: string; rows: string[] } = { rows: [] }
+  const made: Made = { rows: [], released: [] }
+  const had = await txState(req)
   const now = new Date().toISOString()
   const rowData = (user: HatsUser, link: string) => ({
     link: relId(req.payload, LINKS, link),
@@ -187,6 +253,7 @@ async function linkCore(req: PayloadRequest, input: LinkInput): Promise<LinkResu
   try {
     await serial(req, () =>
       asPlugin(req, async () => {
+        await stillOpen(req, had)
         if (!link) {
           link = String((await req.payload.create({ collection: LINKS as never, data: { requestedBy: relId(req.payload, opts.users, w), label: `Started by ${labelOf(other)}` } as never, overrideAccess: true, req })).id)
           made.link = link
@@ -194,21 +261,37 @@ async function linkCore(req: PayloadRequest, input: LinkInput): Promise<LinkResu
         for (const u of joined) made.rows.push(String((await req.payload.create({ collection: MEMBERS as never, data: rowData(u, link) as never, overrideAccess: true, req })).id))
         // Checked again after the writes: an account deleted meanwhile, or another call filling the same set, undoes this one.
         if (!(await loadUser(req, a)) || !(await loadUser(req, w))) refuse('notAccount', MESSAGES.notAccount)
-        if ((await members(req, link)).length > opts.maxLinked) refuse('setFull', setFullMessage(opts))
+        const inSet = await members(req, link)
+        if (inSet.length > opts.maxLinked) refuse('setFull', setFullMessage(opts))
+        // The set may have dissolved meanwhile (another account left a set of two): it must still exist and hold this
+        // call's rows and at least one more, or the account would be left alone in a set that isn't there.
+        const setThere = (await req.payload.count({ collection: LINKS as never, where: { id: { equals: link } }, overrideAccess: true, req })).totalDocs === 1
+        if (!setThere || inSet.length < 2 || made.rows.some((id) => !inSet.some((r) => String(r.id) === id))) refuse('failed', MESSAGES.failed)
         if (approve) {
           const approved = await req.payload.count({ collection: MEMBERS as never, where: { and: [{ link: { equals: link } }, { status: { equals: 'approved' } }] }, overrideAccess: true, req })
           if (approved.totalDocs > opts.maxLinked) refuse('setFull', setFullMessage(opts))
         }
         // Open invitations to either account are released, as an account delete empties them: each account's one
         // invitation place is free again, and a later confirmation would be refused by the one-set rule anyway.
-        for (const u of [account, other])
-          await changeWhere(req.payload, {
+        // Each is noted before it changes, so an undo can put it back as it was.
+        for (const u of [account, other]) {
+          const { docs } = await req.payload.find({
             collection: REQUESTS as never,
             where: { or: [{ account: { equals: relId(req.payload, opts.users, u.id) } }, { holds: { equals: `account:${String(u.id)}` } }] },
-            data: { account: null, holds: `none:${newToken()}`, tokenHash: null } as never,
+            depth: 0,
+            limit: 0,
+            pagination: false,
+            showHiddenFields: true,
             overrideAccess: true,
             req,
           })
+          for (const d of docs as unknown as Array<{ id: unknown; account?: unknown; holds: string; tokenHash?: string | null }>) {
+            const data = { account: d.account == null ? null : relId(req.payload, opts.users, d.account), holds: d.holds, tokenHash: d.tokenHash ?? null }
+            await req.payload.update({ collection: REQUESTS as never, id: d.id as never, data: { account: null, holds: `none:${newToken()}`, tokenHash: null } as never, overrideAccess: true, req })
+            made.released.push({ id: String(d.id), data })
+          }
+        }
+        await stillOpen(req, had)
       }),
     )
   } catch (error) {
@@ -227,19 +310,22 @@ async function linkCore(req: PayloadRequest, input: LinkInput): Promise<LinkResu
   }
 
   // The rows are written by now, so a handler that fails or hangs can't undo or block them.
-  if (made.link) await fire(req, { type: 'link-requested', req, link: made.link, by: w, account: a, source: 'server' })
-  for (const u of joined) await fire(req, { type: 'link-confirmed', payload: req.payload, link: link!, account: String(u.id), source: 'server' })
-  if (approve) for (const u of joined) await fire(req, { type: 'link-approved', req, link: link!, account: String(u.id), by: String(by), source: 'server' })
+  const told: HatsEvent[] = []
+  if (made.link) told.push({ type: 'link-requested', req, link: made.link, by: w, account: a, source: 'server' })
+  for (const u of joined) told.push({ type: 'link-confirmed', payload: req.payload, link: link!, account: String(u.id), source: 'server' })
+  if (approve) for (const u of joined) told.push({ type: 'link-approved', req, link: link!, account: String(u.id), by: String(by), source: 'server' })
+  await fireAll(req, told)
   return { ok: true, link: relId(req.payload, LINKS, link!)!, rows: await rowsOf(req, [account, other]), already: false }
 }
 
 async function approveCore(req: PayloadRequest, input: ApproveInput): Promise<LinkResult> {
   const opts = hatsOptions(req.payload)
   await gate(req, opts)
-  const account = await accountFor(req, opts, input.account)
-  // Who approves is checked before anything about the row, so a caller who can't approve learns nothing from the answer.
+  // Who approves is checked before anything about the account or its row, so a caller who can't approve learns
+  // nothing from the answer, not even whether the account exists.
   const notYou = await approvalRefusal(req, opts, { link: null, approving: 0 })
   if (notYou) refuse(notYou.reason, notYou.message)
+  const account = await accountFor(req, opts, input.account)
   const row = (await membershipOf(req, String(account.id))) as unknown as Row | null
   if (!row) refuse('notConfirmed', MESSAGES.notConfirmed)
   const link = relId(req.payload, LINKS, idOf(row!.link))!

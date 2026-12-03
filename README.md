@@ -141,18 +141,21 @@ if (!result.ok) return Response.json({ reason: result.reason }, { status: result
 const approved = await approveLink(req, { account: childId })
 ```
 
-- `account` joins the set `with` is in, or the two start a new set. Both rows come out confirmed, with no token, `addedBy` set to the signed-in account (or empty when nobody is signed in) and `confirmedAt` set. Pass `approve: true` to approve them in the same call. That needs `req.user` to be an approver outside the set, as below.
+- `account` joins the set `with` is in, or the two start a new set. Both rows come out confirmed, with no token, `addedBy` set to the signed-in account (or empty when nobody is signed in) and `confirmedAt` set. Pass `approve: true` to approve them in the same call. That needs `req.user` to be an approver outside the set, as below, and the approver check then comes first, before anything about the accounts.
 - `approveLink` acts for `req.user`, the approver signed in on the request, and takes no approver id. It runs the same rule as the admin form: `canApproveLinks` must answer exactly `true`, and an approver who is in the set, joining it, or signed in through an account in it is refused. That check comes before anything about the row, so someone who can't approve learns nothing about it.
 - Both return `{ ok: true, link, rows, already }` or `{ ok: false, status, reason, message }`, and don't throw for a refusal. `rows` lists the named accounts' rows as `{ account, status }` after the call. A repeat of a call that already happened answers `already: true` and writes nothing. Asking `linkAccounts` to approve a confirmed pair approves it.
 - Ids must be written exactly as your users collection writes them. Any other key in the input is ignored.
-- They join `req`'s transaction, so an error in your code after the call rolls the rows back with everything else. Without a transaction, the rows are written in order and removed again if a later write fails, as the email confirmation does. Invitations still open for either account are released and aren't put back by that undo. A database failure during the undo itself answers `failed`, and some rows may be left; `checkLinks` finds them.
-- The events are `link-requested` (for a new set), `link-confirmed` for each account that joined, and `link-approved` for each approval, with ids only and `source: 'server'`. They go through the same bounded path as the others: a handler that throws or hangs can't fail the call.
+- They join `req`'s transaction, so an error in your code after the call rolls the rows back with everything else. Without a transaction, the rows are written in order and removed again if a later write fails, as the email confirmation does. Invitations still open for either account are released, and that undo puts them back as they were. A database failure during the undo itself answers `failed`, and some rows may be left; `checkLinks` finds them.
+- **A database error inside your transaction ends it.** Payload aborts the whole transaction on such an error and clears `req.transactionID`, so your own earlier writes in it are rolled back too. The answer is then `failed`, with a message saying the transaction ended. Treat the transaction as gone and start again.
+- If `req.transactionID` names a transaction that has already ended, nothing is written and the answer is `failed`. The plugin checks this in the adapter's list of open transactions (`payload.db.sessions`), before writing and again after. Payload's MongoDB adapter keeps that list, and this is tested there. Its SQL adapters keep a list under the same name, which isn't tested here, and an adapter without one isn't checked.
+- If the set dissolves while an account joins it (another member left a set of two), the call undoes its own row and answers `failed`, so nobody is left alone in a set that isn't there.
+- The events are `link-requested` (for a new set), `link-confirmed` for each account that joined, and `link-approved` for each approval, with ids only and `source: 'server'`. They go through the same bounded path as the others: a handler that throws or hangs can't fail the call. A call's events are sent side by side, the handler called once per event in that order, so a handler that hangs holds the call for 2 seconds at most in all.
 - To move an account to another set, unlink it, then link it, in one transaction. There is no move function.
 
 | Reason | Status | When |
 | --- | --- | --- |
 | `linkingOff` | 409 | `canApproveLinks` isn't set, so linking is off. |
-| `blocked` | 409 | `blocked(req)` refuses, or throws. |
+| `blocked` | 409 | `blocked(req)` refuses, or throws. A check that throws or gives an answer that isn't a reason says linking isn't available right now. |
 | `notAccount` | 404 | An id isn't exact, or there's no such account. |
 | `sameAccount` | 400 | `account` and `with` are the same. |
 | `otherSet` | 409 | `account` is already in a different set. |
@@ -160,7 +163,7 @@ const approved = await approveLink(req, { account: childId })
 | `notApprover` | 403 | Approving, and `req.user` isn't an approver. |
 | `ownSet` | 403 | Approving a set the approver is in, is joining, or signed in through. |
 | `notConfirmed` | 409 | The account's row is still waiting for its email, or, for `approveLink`, it's in no set. |
-| `failed` | 500 | Anything else went wrong. The call's writes are undone, as above. |
+| `failed` | 500 | Anything else went wrong, the set dissolved during the call, or the request's transaction has ended. The call's writes are undone, as above. |
 
 Show people one plain message for every refusal, such as "Those accounts couldn't be linked. Ask an administrator." The reasons are for your logs and your own code.
 

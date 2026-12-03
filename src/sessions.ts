@@ -54,6 +54,10 @@ export async function dissolveIfAlone(payload: Payload, link: string, req: Paylo
       // row that fails to go throws, so the unlink or delete that set this off fails too, and isn't reported as done.
       for (const d of docs) await removeWhere(payload, { collection: MEMBERS as never, where: { id: { equals: d.id } }, overrideAccess: true, req })
       await removeWhere(payload, { collection: LINKS as never, where: { id: { equals: link } }, overrideAccess: true, req })
+      // A row written for this set after the read above (an account joining at that moment, on a database without
+      // transactions) would be left alone in a set that's gone; it goes too. With transactions the join's write to
+      // the set's record conflicts with the delete above instead, and one of the two fails.
+      await removeWhere(payload, { collection: MEMBERS as never, where: { link: { equals: link } }, overrideAccess: true, req })
     }),
   )
   await revokeSessions(payload, { link: { equals: link } }, 'set dissolved', req)

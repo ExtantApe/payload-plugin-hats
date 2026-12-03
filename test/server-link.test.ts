@@ -585,6 +585,144 @@ describe.each(MODES)('server linking on %s', (mode) => {
       expect((await checkLinks(payload)).filter((f) => first.ok && String(f.link) === String(first.link))).toEqual([])
     })
 
+    // A dissolve running in another request at the same moment, held at three points inside it while the join runs
+    // from start to end: after it has read the set (before removing the last member), just before it deletes the
+    // set's record, and just after. Each point is a deterministic replay of a race the probes hit about four times
+    // in six. With transactions the join must either stand in a set that exists or answer failed with nothing left;
+    // without them nothing may be left alone in a set that's gone.
+    for (const [point, nth, collection, when] of [
+      ['after it read the set', 2, MEMBERS, 'before'],
+      ['just before it deletes the set', 1, LINKS, 'before'],
+      ['just after it deleted the set', 1, LINKS, 'after'],
+    ] as const)
+      it(`a set dissolving in another request (${point}) while an approver joins it: never leaves the joiner alone`, async () => {
+        const boss = await approver(), a = await make(), b = await make(), c = await make()
+        const first = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+        if (!first.ok) throw new Error('setup')
+        const rowB = (await rowOf(b))!
+        const db = payload.db as unknown as Record<string, (args: { collection?: string }) => Promise<unknown>>
+        const saved = { deleteOne: db.deleteOne!, deleteMany: db.deleteMany! }
+        let seen = 0
+        let reached!: () => void
+        let release!: () => void
+        const atPoint = new Promise<void>((r) => (reached = r))
+        const go = new Promise<void>((r) => (release = r))
+        for (const m of ['deleteOne', 'deleteMany'] as const)
+          db[m] = async (args) => {
+            const hit = args?.collection === collection && ++seen === nth
+            if (hit && when === 'before') {
+              reached()
+              await go
+            }
+            const out = await saved[m](args)
+            if (hit && when === 'after') {
+              reached()
+              await go
+            }
+            return out
+          }
+        let dissolve: Promise<string>
+        let r: LinkResult
+        try {
+          dissolve = payload.delete({ collection: MEMBERS as never, id: rowB.id as Id, overrideAccess: true }).then(() => 'deleted', () => 'refused')
+          await atPoint
+          r = await linkAccounts(await reqAs(boss), { account: c.id, with: a.id, approve: true })
+          release()
+          await dissolve
+        } finally {
+          release()
+          Object.assign(db, saved)
+        }
+        const rowC = await rowOf(c)
+        const setThere = (await payload.count({ collection: LINKS as never, where: { id: { equals: first.link } }, overrideAccess: true })).totalDocs
+        const outcome = await dissolve!
+        // With transactions the two can't both go through; without them the dissolve always does.
+        if (mode === 'mongo') expect(r!.ok && outcome === 'deleted').toBe(false)
+        // Nothing of this set or the joiner is left broken.
+        expect((await checkLinks(payload)).filter((f) => String(f.link) === String(first.link) || f.rows.some((id) => rowC && String(id) === String(rowC.id)))).toEqual([])
+        if (mode === 'mongo') {
+          // Either the join stands in a set that still exists, or it answered failed and wrote nothing.
+          if (r!.ok) {
+            expect(rowC?.status).toBe('approved')
+            expect(setThere).toBe(1)
+            expect(await sizeOf(first.link)).toBeGreaterThanOrEqual(2)
+          } else {
+            expectRefused(r!, 'failed', 500)
+            expect(rowC).toBeUndefined()
+          }
+        } else if (!r!.ok) expect(rowC).toBeUndefined()
+      })
+
+    /** Fails the listed calls (1-based) of one adapter method on one collection, for the length of `fn`. */
+    async function failing<T>(method: string, collection: string, calls: number[], fn: () => Promise<T>): Promise<T> {
+      const db = payload.db as unknown as Record<string, (args: { collection?: string }) => Promise<unknown>>
+      const orig = db[method]!
+      let count = 0
+      db[method] = async (args) => {
+        if (args?.collection === collection && calls.includes(++count)) throw new Error('made-up database failure')
+        return orig(args)
+      }
+      try {
+        return await fn()
+      } finally {
+        db[method] = orig
+      }
+    }
+
+    it('an invitation that can’t be put back: failed, no link left standing, and a retry links afresh', async () => {
+      const boss = await approver(), c = await make(), d = await make(), s1 = await make(), s2 = await make()
+      const req = await createLocalReq({}, payload)
+      const invite = (to: User, from: User) =>
+        asPlugin(req, () => payload.create({ collection: REQUESTS as never, data: { requestedBy: from.id, account: to.id, holds: `account:${String(to.id)}`, tokenHash: hashToken(newToken()), expiresAt: new Date(Date.now() + 3_600_000).toISOString() } as never, overrideAccess: true, req })) as Promise<{ id: Id }>
+      const ic = await invite(c, s1)
+      await invite(d, s2)
+      // The first invitation is released, the second fails to release, and putting the first back fails too.
+      const r = await failing('updateOne', REQUESTS, [2, 3], async () => linkAccounts(await reqAs(boss), { account: c.id, with: d.id, approve: true }))
+      expectRefused(r, 'failed', 500)
+      expect((r as { message: string }).message).toMatch(/nothing is linked/)
+      expect((r as { message: string }).message).toMatch(/sent again/)
+      expect(await rowOf(c)).toBeUndefined()
+      expect(await rowOf(d)).toBeUndefined()
+      const left = (await payload.findByID({ collection: REQUESTS as never, id: ic.id, overrideAccess: true, showHiddenFields: true, depth: 0 })) as unknown as { holds: string; account?: unknown }
+      expect(left.holds.startsWith('none:')).toBe(true)
+      expect(left.account ?? null).toBeNull()
+      expect(logs.join('\n')).toMatch(/couldn’t be put back/)
+      const again = await linkAccounts(await reqAs(boss), { account: c.id, with: d.id, approve: true })
+      expect(again).toMatchObject({ ok: true, already: false })
+    })
+
+    it('an undo that can’t remove its own rows says the accounts may still be linked', async () => {
+      const a = await make(), b = await make(), stranger = await make()
+      const req = await createLocalReq({}, payload)
+      await asPlugin(req, () =>
+        payload.create({ collection: REQUESTS as never, data: { requestedBy: stranger.id, account: a.id, holds: `account:${String(a.id)}`, tokenHash: hashToken(newToken()), expiresAt: new Date(Date.now() + 3_600_000).toISOString() } as never, overrideAccess: true, req }),
+      )
+      const r = await failing('updateOne', REQUESTS, [1], () => failing('deleteOne', MEMBERS, [1], async () => linkAccounts(await reqAs(null), { account: a.id, with: b.id })))
+      expectRefused(r, 'failed', 500)
+      expect((r as { message: string }).message).toMatch(/may still be linked/)
+      expect(events).toEqual([])
+    })
+
+    it('a transaction id that is a promise: joined when it resolves, refused with nothing written when it rejected', async () => {
+      if (mode !== 'mongo') return
+      const a = await make(), b = await make(), c = await make(), d = await make()
+      const req = await reqAs(null)
+      const tx = await payload.db.beginTransaction()
+      req.transactionID = Promise.resolve(tx) as never
+      expect(await linkAccounts(req, { account: a.id, with: b.id })).toMatchObject({ ok: true })
+      await payload.db.rollbackTransaction(tx as never)
+      expect(await rowOf(a)).toBeUndefined()
+      const req2 = await reqAs(null)
+      const rejected = Promise.reject(new Error('made-up start failure'))
+      rejected.catch(() => {})
+      req2.transactionID = rejected as never
+      const before = await snapshot()
+      const r = await linkAccounts(req2, { account: c.id, with: d.id })
+      expectRefused(r, 'failed', 500)
+      expect((r as { message: string }).message).toMatch(/already ended/)
+      expect(await snapshot()).toEqual(before)
+    })
+
     it('a database error inside the host’s transaction: failed, says the transaction ended, and leaves nothing', async () => {
       if (mode !== 'mongo') return
       const a = await make(), b = await make()

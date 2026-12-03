@@ -59,6 +59,10 @@ const MESSAGES = {
   txGone: 'The request’s transaction has already ended, so nothing was linked. Start a new transaction and try again.',
   /** A database error during the call made Payload end the request's transaction. */
   txEnded: 'Linking didn’t work, and the database ended the request’s transaction, so every earlier write in it was rolled back too.',
+  /** The call's rows are gone, but an invitation it released couldn't be put back. */
+  inviteLost: 'Linking didn’t work and nothing is linked, but an open invitation to one of these accounts was canceled and has to be sent again.',
+  /** Removing the call's own rows failed too, so they may still stand. */
+  undoFailed: 'Linking didn’t work, and undoing it didn’t finish either, so these accounts may still be linked. Check them before trying again.',
 }
 const setFullMessage = (opts: ResolvedHatsOptions) => `A set can hold at most ${opts.maxLinked} accounts.`
 const RANK: Record<LinkRowStatus, number> = { requested: 0, confirmed: 1, approved: 2 }
@@ -69,8 +73,13 @@ async function settle(req: PayloadRequest, what: string, fn: () => Promise<LinkR
   let result: LinkResult
   try {
     before = await txState(req)
-    // A transaction rolled back already: anything written now would land outside it, so nothing is.
+    // A transaction rolled back already, or one that never started: anything written now would land outside it, so
+    // nothing is.
     if (before === 'gone') return refusal('failed', MESSAGES.txGone)
+    // A transaction id still in a promise is replaced by the id it gave, as Payload does once a transaction it
+    // starts is open, so every read and write in the call sees the same transaction.
+    const raw = (req as { transactionID?: unknown }).transactionID
+    if (raw instanceof Promise) (req as { transactionID?: unknown }).transactionID = await raw
     result = await fn()
   } catch (error) {
     if (error instanceof Refused) result = error.result
@@ -97,7 +106,15 @@ type TxState = 'none' | 'live' | 'gone' | 'unknown'
  */
 async function txState(req: PayloadRequest): Promise<TxState> {
   const raw = (req as { transactionID?: unknown }).transactionID
-  const id = raw instanceof Promise ? await raw : raw
+  // Payload sets a promise here while a transaction is starting. One that rejected never started: nothing can join it.
+  let id: unknown = raw
+  if (raw instanceof Promise) {
+    try {
+      id = await raw
+    } catch {
+      return 'gone'
+    }
+  }
   if (id == null || id === '') return 'none'
   const sessions = (req.payload?.db as { sessions?: unknown } | undefined)?.sessions
   if (!sessions || typeof sessions !== 'object') return 'unknown'
@@ -140,18 +157,37 @@ const actingId = (req: PayloadRequest, opts: ResolvedHatsOptions) => {
 type Made = { link?: string; rows: string[]; released: Array<{ id: string; data: Record<string, unknown> }> }
 
 /**
- * Removes the rows and set a call made, under the dissolving mark so the set isn't dissolved part way, and puts back
- * any invitation it released. Invitations go back first, so a failure there still leaves the rows to the caller's
- * `failed` answer and `checkLinks`.
+ * Removes the rows and set a call made, under the dissolving mark so the set isn't dissolved part way, then puts back
+ * any invitation it released. Rows go first, so a call that answers `failed` never leaves a link standing because an
+ * invitation couldn't be restored. Answers `undoFailed` when a row may still stand, `inviteLost` when the rows are gone
+ * but an invitation stayed canceled, and null when everything was put back.
  */
-async function undo(req: PayloadRequest, made: Made) {
-  await withMark(req, DISSOLVING, () =>
-    asPlugin(req, async () => {
-      for (const r of made.released) await req.payload.update({ collection: REQUESTS as never, id: r.id, data: r.data as never, overrideAccess: true, req })
-      for (const id of made.rows) await removeWhere(req.payload, { collection: MEMBERS as never, where: { id: { equals: id } }, overrideAccess: true, req })
-      if (made.link) await removeWhere(req.payload, { collection: LINKS as never, where: { id: { equals: made.link } }, overrideAccess: true, req })
-    }),
-  )
+async function undo(req: PayloadRequest, made: Made): Promise<Refusal | null> {
+  try {
+    await withMark(req, DISSOLVING, () =>
+      asPlugin(req, async () => {
+        for (const id of made.rows) await removeWhere(req.payload, { collection: MEMBERS as never, where: { id: { equals: id } }, overrideAccess: true, req })
+        if (made.link) await removeWhere(req.payload, { collection: LINKS as never, where: { id: { equals: made.link } }, overrideAccess: true, req })
+      }),
+    )
+  } catch {
+    req.payload.logger.warn({ msg: 'Hats: server link clean-up didn’t finish; the new rows may remain' })
+    return refusal('failed', MESSAGES.undoFailed)
+  }
+  let lost = 0
+  // Each one is tried, so one that fails doesn't keep the rest canceled.
+  for (const r of made.released) {
+    try {
+      await asPlugin(req, () => req.payload.update({ collection: REQUESTS as never, id: r.id, data: r.data as never, overrideAccess: true, req }))
+    } catch {
+      lost++
+    }
+  }
+  if (lost) {
+    req.payload.logger.warn({ msg: `Hats: server link undone, but ${lost} canceled invitation(s) couldn’t be put back` })
+    return refusal('failed', MESSAGES.inviteLost)
+  }
+  return null
 }
 
 const rowsOf = async (req: PayloadRequest, users: HatsUser[]) => {
@@ -259,6 +295,15 @@ async function linkCore(req: PayloadRequest, input: LinkInput): Promise<LinkResu
           made.link = link
         }
         for (const u of joined) made.rows.push(String((await req.payload.create({ collection: MEMBERS as never, data: rowData(u, link) as never, overrideAccess: true, req })).id))
+        // Joining a set writes the set's own record. Dissolving a set deletes that record, so with transactions the
+        // two can't both go through: whichever writes second gets a write conflict from the database and fails as a
+        // whole. Without that write, a dissolve already under way in another request (reading the set before this
+        // row existed) could commit after the checks below and leave this account alone in a set that's gone.
+        if (existing) {
+          const set = await req.payload.findByID({ collection: LINKS as never, id: link, depth: 0, overrideAccess: true, disableErrors: true, req })
+          if (!set) refuse('failed', MESSAGES.failed)
+          await req.payload.update({ collection: LINKS as never, id: link, data: {} as never, depth: 0, overrideAccess: true, req })
+        }
         // Checked again after the writes: an account deleted meanwhile, or another call filling the same set, undoes this one.
         if (!(await loadUser(req, a)) || !(await loadUser(req, w))) refuse('notAccount', MESSAGES.notAccount)
         const inSet = await members(req, link)
@@ -297,12 +342,8 @@ async function linkCore(req: PayloadRequest, input: LinkInput): Promise<LinkResu
   } catch (error) {
     // Undo what this call wrote. A refusal found after the writes keeps its reason; a database error is `failed`,
     // unless the account turns out to be in another set now (two calls raced for it and the unique index refused one).
-    let undone = true
-    await undo(req, made).catch(() => {
-      undone = false
-      req.payload.logger.warn({ msg: 'Hats: server link clean-up skipped; some rows may remain' })
-    })
-    if (!undone) return refusal('failed', MESSAGES.failed)
+    const cleanUp = await undo(req, made)
+    if (cleanUp) return cleanUp
     if (error instanceof Refused) throw error
     const raced = await Promise.all([membershipOf(req, a), membershipOf(req, w)]).catch(() => null)
     if (raced && raced.some((m, i) => m && (i === 0 || (existing ? idOf(m.link) !== existing : true)))) refuse('otherSet', MESSAGES.otherSet)

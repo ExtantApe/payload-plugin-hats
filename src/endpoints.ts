@@ -2,10 +2,11 @@ import { addDataAndFileToRequest, APIError, getFieldsToSign, jwtSign, type Endpo
 import { addSessionToUser, generateCookie } from 'payload/shared'
 
 import { blockedBy, exactlyTrue } from './access.js'
-import { checkLink, exactId as exactAccountId, loadAccount, mayBeLinked, overFull, rowOf, rowsOf } from './linking.js'
+import { runDecouple, runList, runUnlink } from './accounts.js'
+import { checkLink, disabledState, exactId as exactAccountId, loadAccount, mayBeLinked, overFull, rowOf, rowsOf, setStands } from './linking.js'
 import { cleanupSessions, isOffered, revokeSessions, revokeSid, sessionBySid, sharedLink, tombstone, wornHat } from './sessions.js'
 import { memoryKey, needsStepUp, remembered } from './stepup.js'
-import { asPlugin, DISSOLVING, hashToken, hatsOptions, hatsStateOf, idOf, newToken, relId, removeWhere, tell, trackWork, unmarked, withMark } from './state.js'
+import { asPlugin, DISSOLVING, hashToken, hatsOptions, hatsStateOf, idOf, newToken, relId, removeWhere, safeName, tell, trackWork, unmarked, withMark } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type Hat, type HatsAction, type HatsUser, type Refusal, type ResolvedHatsOptions } from './types.js'
 
 const json = (body: unknown, status = 200, cookies: string[] = []) => {
@@ -14,12 +15,12 @@ const json = (body: unknown, status = 200, cookies: string[] = []) => {
   return new Response(JSON.stringify(body), { status, headers })
 }
 /** A refusal with a stable `reason`, so a site can show its own words for it (the English message is the fallback). */
-const refuse = (message: string, status = 403, reason?: string): never => {
+export const refuse = (message: string, status = 403, reason?: string): never => {
   throw new APIError(message, status, reason ? { reason } : undefined, true)
 }
 
 /** The acting account, its full record (all roles, not the hat), and the session's hat state. */
-async function actor(req: PayloadRequest, noSession = 400) {
+export async function actor(req: PayloadRequest, noSession = 400) {
   const opts = hatsOptions(req.payload)
   const user = req.user as HatsUser | null
   if (!user || user.collection !== opts.users) refuse('Sign in first.', 401, 'signIn')
@@ -32,7 +33,7 @@ async function actor(req: PayloadRequest, noSession = 400) {
 
 const loadUser = (req: PayloadRequest, id: string) => loadAccount(req.payload, id, req)
 
-const labelOf = (u: HatsUser) => String(u.email ?? u.id)
+export const labelOf = (u: HatsUser) => String(u.email ?? u.id)
 
 const members = (req: PayloadRequest, link: string) => rowsOf(req.payload, link, req)
 const membershipOf = (req: PayloadRequest, userId: string) => rowOf(req.payload, userId, req)
@@ -63,7 +64,7 @@ export function showsSwitch(opts: ResolvedHatsOptions, args: { user: HatsUser; h
   return own > 1 || args.linked.some((l) => l.hats.filter(isOffered).length > 1)
 }
 
-async function blockedReason(req: PayloadRequest, opts: ResolvedHatsOptions, action: HatsAction) {
+export async function blockedReason(req: PayloadRequest, opts: ResolvedHatsOptions, action: HatsAction) {
   if (!opts.blocked) return
   const why = await blockedBy(() => opts.blocked!(req, { action }))
   if (why !== null) refuse(why, 409, 'blocked')
@@ -210,6 +211,9 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
   // Direct login refuses an unverified account when the collection verifies emails, so a switch does too.
   const usersAuth = req.payload.collections[opts.users as never]!.config.auth
   if (to !== current && usersAuth.verify && (target as { _verified?: unknown })._verified === false) refuse('That account’s email isn’t confirmed yet.', 403, 'unverified')
+  // An account the host calls disabled, or can't answer for, is never switched into, with or without a remembered code.
+  const off = async (account: HatsUser | null = target) => !account || (await disabledState(opts, req, account)) !== 'no'
+  if (await off()) refuse('That account is disabled.', 403, 'disabled')
   // An account the host says can't be in a set can't be switched into either, whatever its row says.
   if (to !== current && !(await mayBeLinked(opts, req, target!))) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
   const { linked } = await linkedAccounts(req, current)
@@ -235,10 +239,21 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
     if (!opts.stepUp) refuse('This site has no second factor for switching up.', 403, 'noSecondFactor')
     // Only an exact `true` passes either check; a truthy answer such as `{ valid: false }`, or a thrown error, is a no.
     const stepUp = opts.stepUp!
-    const ctx = { signedIn: (person === current ? full : await loadUser(req, person)) ?? full, set: setId }
+    const ctx = { signedIn: (person === current ? full : await loadUser(req, person)) ?? full, set: setId, hat: hat!.id }
     if (!(await exactlyTrue(() => stepUp.available(target!, ctx)))) refuse('Set up two-step sign-in on that account first.', 403, 'setUpTwoStep')
     const code = typeof body.code === 'string' ? body.code.trim() : ''
-    if (!code) return { ok: false, status: 401, reason: 'needsCode', message: 'Enter a code from that account’s authenticator app.' }
+    if (!code) {
+      // The one moment a code is needed and none came: a host that sends its code does it here.
+      if (typeof stepUp.challenge === 'function') {
+        try {
+          await unmarked(req, () => stepUp.challenge!({ req, user: target!, ...ctx }))
+        } catch (error) {
+          req.payload.logger.error({ msg: `Hats: stepUp.challenge failed (${safeName(error)})` })
+          refuse('Switching didn’t work. Try again.', 500, 'failed')
+        }
+      }
+      return { ok: false, status: 401, reason: 'needsCode', message: 'Enter a code from that account’s authenticator app.' }
+    }
     if (!(await exactlyTrue(() => stepUp.verify({ req, user: target!, code, ...ctx })))) refuse('That code didn’t work. Try a new one.', 403, 'wrongCode')
     steppedUp[memoryKey(opts, to, setId)] = new Date().toISOString()
     gaveCode = true
@@ -266,6 +281,12 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
       req,
     }),
   )
+  // The account can be disabled between the check above and the session just made. Read again, and end the new
+  // session if so, so a switch and a disable at the same moment never leave a session behind.
+  if (await off(await loadUser(req, to))) {
+    await revokeSessions(req.payload, { sid: { equals: sid } }, 'account disabled', req)
+    refuse('That account is disabled.', 403, 'disabled')
+  }
   await revokeSid(req.payload, current, state.sid, req)
   if (s) await tombstone(req.payload, s.id, req)
   else
@@ -333,7 +354,7 @@ const holdFor = (account: HatsUser | null) => (account ? `account:${String(accou
 export type LinkRequestResult = { ok: true; reason: 'linkSent'; message: string } | Refusal
 
 /** Turns the refusals a core throws into a result, so the exported functions never throw for one. */
-async function asResult<T extends { ok: true }>(req: PayloadRequest, what: string, run: () => Promise<T>): Promise<T | Refusal> {
+export async function asResult<T extends { ok: true }>(req: PayloadRequest, what: string, run: () => Promise<T>): Promise<T | Refusal> {
   try {
     return await run()
   } catch (error) {
@@ -519,9 +540,13 @@ const confirm: Endpoint = {
       if (m.status !== 'requested' || !m.tokenExpires || new Date(m.tokenExpires).getTime() < Date.now()) return bad()
       const self = await loadUser(req, idOf(m.user))
       if (!self || !(await checkLink(req.payload, opts, { req, set: idOf(m.link), members: [self], joining: [] })).ok) return bad()
-      await asPlugin(req, () =>
-        req.payload.update({ collection: MEMBERS as never, id: m.id, data: { status: 'confirmed', confirmedAt: new Date().toISOString(), tokenHash: null, tokenExpires: null } as never, overrideAccess: true, req }),
-      )
+      try {
+        await asPlugin(req, () =>
+          req.payload.update({ collection: MEMBERS as never, id: m.id, data: { status: 'confirmed', confirmedAt: new Date().toISOString(), tokenHash: null, tokenExpires: null } as never, overrideAccess: true, req }),
+        )
+      } catch {
+        return bad() // the row went a moment ago: the set was dissolved or the account taken out
+      }
       await tell(req.payload, req, { type: 'link-confirmed', payload: req.payload, link: idOf(m.link), account: idOf(m.user) })
       return thanks()
     }
@@ -585,6 +610,9 @@ const confirm: Endpoint = {
       // Two confirmations into one set can both pass the check a moment apart. Each reads the set again after its
       // write and takes its own rows back if the set is over the limit.
       if (await overFull(req.payload, opts, existing ?? made.link!, req)) throw new Error('Hats: the set filled up while this confirmation was being written')
+      // The asker's set can be dissolved, or the asker taken out of it, between the check and the write. Then the
+      // row just written hangs on nothing, and it is taken back.
+      if (!(await setStands(req.payload, existing ?? made.link!, mine ? by : null, req))) throw new Error('Hats: the set was dissolved while this confirmation was being written')
       // The site's own callbacks run after the plugin's writes, with its mark off the request.
       if (made.own) {
         const own = made.own
@@ -616,32 +644,44 @@ const confirm: Endpoint = {
 
 const exactId = (req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown) => exactAccountId(req.payload, opts, v)
 
-/** POST /api/hats/unlink { account? }: take an account (default: the acting one) out of the set. Self-serve, at once. */
+/**
+ * POST /api/hats/unlink { account? }: take an account (default: the acting one) out of the set. Self-serve, at once.
+ * Taking another account out needs an approved account in the same set, or any account in it while nobody is
+ * approved yet, or a controller.
+ */
 const unlink: Endpoint = {
   path: '/hats/unlink',
   method: 'post',
   handler: async (req) => {
     await addDataAndFileToRequest(req)
-    const { opts, full, person } = await actor(req, 401)
-    await blockedReason(req, opts, 'unlink')
-    const me = String(full.id)
-    const asked = (req.data as { account?: unknown } | undefined)?.account ?? me
-    const notInSet = () => refuse('That account isn’t in your linked set.', 404, 'notInSet')
-    // Only an id exactly as the account has it: no other spelling of a number, and nothing the database would have to
-    // make sense of first.
-    if (!exactId(req, opts, asked)) notInSet()
-    const account = String(asked)
-    const mine = await membershipOf(req, me)
-    const theirs = account === me ? mine : await membershipOf(req, account)
-    // Another account still waiting to confirm is hidden from the set, so it answers as if it weren't there.
-    if (!mine || !theirs || idOf(theirs.user) !== account || idOf(mine.link) !== idOf(theirs.link) || (account !== me && theirs.status === 'requested')) notInSet()
-    const link = idOf(theirs!.link)
-    await asPlugin(req, () => req.payload.delete({ collection: MEMBERS as never, id: theirs!.id, overrideAccess: true, req }))
-    await tell(req.payload, req, { type: 'unlinked', payload: req.payload, link, account, by: me })
-    // If this session was switched in through the account just removed, it ended with the unlink.
-    return json({ ok: true, signedOut: account === me ? person !== me : person === account })
+    const result = await runUnlink(req, (req.data ?? {}) as { account?: unknown })
+    if (result.ok) return json(result)
+    return refuse(result.message, result.status, result.reason)
   },
 }
 
-export const hatEndpoints: Endpoint[] = [me, switchHat, requestLink, confirmPage, confirm, unlink]
+/** GET /api/hats/accounts[?of=<account>]: the acting account's linked accounts, or another account's for a controller. */
+const accounts: Endpoint = {
+  path: '/hats/accounts',
+  method: 'get',
+  handler: async (req) => {
+    const result = await runList(req, { of: new URL(req.url ?? 'http://localhost').searchParams.get('of') })
+    if (result.ok) return json(result)
+    return refuse(result.message, result.status, result.reason)
+  },
+}
+
+/** POST /api/hats/decouple { account? }: dissolve the whole set that account (default: the acting one) is in. Every account stays whole. */
+const decouple: Endpoint = {
+  path: '/hats/decouple',
+  method: 'post',
+  handler: async (req) => {
+    await addDataAndFileToRequest(req)
+    const result = await runDecouple(req, (req.data ?? {}) as { account?: unknown })
+    if (result.ok) return json(result)
+    return refuse(result.message, result.status, result.reason)
+  },
+}
+
+export const hatEndpoints: Endpoint[] = [me, switchHat, requestLink, confirmPage, confirm, unlink, accounts, decouple]
 export { revokeSessions }

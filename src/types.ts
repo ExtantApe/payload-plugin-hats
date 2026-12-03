@@ -16,6 +16,23 @@ export type StepUpContext = {
   signedIn: HatsUser
   /** The linked set's id, or null when the target account is in none. */
   set: string | null
+  /** The hat being switched into. */
+  hat: string
+}
+
+/**
+ * One line for the host's audit log, given to `audit` before the change it describes is committed. `actor` is the
+ * acting account (null when server code linked accounts with no vetter), `via` the account that session signed in
+ * with when it was switched, and `hat` the hat it wore.
+ */
+export type AuditEntry = {
+  action: 'linked-trusted' | 'unlinked' | 'decoupled' | 'disabled'
+  actor: string | null
+  account: string
+  via: string | null
+  hat: string | null
+  reason: string | null
+  req: PayloadRequest
 }
 
 /** A user record as the plugin sees it. */
@@ -62,6 +79,12 @@ export type HatsOptions = {
      * in the same linked set, so one two-step per person; an account in no set is still remembered on its own.
      */
     rememberPer?: 'account' | 'set'
+    /**
+     * Called at the moment a switch is about to answer `needsCode` and no code came with the request, so a host that
+     * sends its code (by email, say) sends it exactly then. Never called when the hat is already worn, a code is
+     * remembered, or a code was given. If it throws, the switch is refused (`failed`, 500).
+     */
+    challenge?: (args: { req: PayloadRequest; user: HatsUser } & StepUpContext) => void | Promise<void>
   }
   /**
    * Decides whether a switch needs a code, in place of the hat's `sensitive` flag. Called with the account and hat
@@ -92,14 +115,39 @@ export type HatsOptions = {
    * `linkTrusted`, and before a switch into another account. Leaving a set is never asked. Default: every account may.
    */
   canBeLinked?: (args: { req: PayloadRequest; user: HatsUser }) => boolean | Promise<boolean>
+  /**
+   * Who may control other people's accounts: list another account's set, take an account out of any set, dissolve a
+   * set, and disable accounts. Answer exactly true to allow it: any other answer, and a throw, is a no. It is a
+   * separate power from `canApproveLinks`. Default: nobody.
+   */
+  canControlAccounts?: (args: { req: PayloadRequest; user: HatsUser }) => boolean | Promise<boolean>
   /** What disabled means on the host. The plugin keeps no status of its own. */
   disable?: {
+    /**
+     * Marks one account disabled, in the host's own field. Write with the `req` given, so the change joins the
+     * plugin's transaction. A throw refuses the call (`failed`, 500). Without it `disableAccount` and `disableAll`
+     * are refused (`disableOff`).
+     */
+    apply?: (args: { req: PayloadRequest; account: HatsUser; reason: string | null }) => void | Promise<void>
     /**
      * Reads an account's status back. Exactly `false` means the account is in use and exactly `true` means disabled.
      * Any other answer, and a throw, is treated as disabled wherever that refuses something.
      */
     isDisabled: (user: HatsUser) => boolean | Promise<boolean>
+    /**
+     * Accounts that are never disabled through the plugin. Answer exactly `false` to leave an account open to it:
+     * `true`, any other answer and a throw protect it, and a call that includes a protected account is refused whole.
+     * Default: no account is protected.
+     */
+    protect?: (args: { req: PayloadRequest; actor: HatsUser; account: HatsUser }) => boolean | Promise<boolean>
   }
+  /**
+   * The host's audit log. Called once for each account a trusted link, an unlink, a decouple or a disable touches,
+   * after the writes and before they are committed, and awaited. If it throws, the call is refused (`auditFailed`,
+   * 500) and, where the database has transactions, undone. Write with the `req` given to join that transaction.
+   * `onEvent` is separate and stays best effort.
+   */
+  audit?: (entry: AuditEntry) => void | Promise<void>
   /**
    * Rate limit for link requests: answer exactly true to allow this one. Anything else, a throw included, refuses it
    * ("Too many link requests. Try again later.").
@@ -135,15 +183,17 @@ export type HatsEvent =
   | { type: 'unlinked'; payload: Payload; link: string; account: string; by: string | null }
   | { type: 'switched'; req: PayloadRequest; from: string; to: string; hat: string; via: string; steppedUp: boolean }
   | { type: 'sessions-revoked'; payload: Payload; sessions: number; reason: string }
+  | { type: 'decoupled'; payload: Payload; link: string; accounts: string[]; by: string }
+  | { type: 'accounts-disabled'; payload: Payload; accounts: string[]; by: string; reason: string | null }
   | { type: 'linked-trusted'; payload: Payload; link: string; accounts: string[]; /** The account that vetted the link, or null for the host itself. */ by: string | null }
 
 /** What a call to the host's `blocked` hook is about. */
-export type HatsAction = 'link' | 'confirm' | 'unlink' | 'switch'
+export type HatsAction = 'list' | 'link' | 'confirm' | 'unlink' | 'decouple' | 'disable' | 'switch'
 
 /** A refusal from the linked-accounts API: a stable `reason`, the HTTP status a route would answer, and English words. */
 export type Refusal = { ok: false; status: number; reason: string; message: string }
 
-type Optional = 'stepUp' | 'stepUpWhen' | 'canApproveLinks' | 'blocked' | 'limit' | 'onEvent' | 'confirmURL' | 'canBeLinked' | 'disable'
+type Optional = 'stepUp' | 'stepUpWhen' | 'canApproveLinks' | 'blocked' | 'limit' | 'onEvent' | 'confirmURL' | 'canBeLinked' | 'disable' | 'canControlAccounts' | 'audit'
 export type ResolvedHatsOptions = Required<Omit<HatsOptions, Optional>> & Pick<HatsOptions, Optional>
 
 export const LINKS = 'hat-links'

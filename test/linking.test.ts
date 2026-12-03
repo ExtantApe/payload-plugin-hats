@@ -406,7 +406,7 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
       const set = await setOf([a, b])
       const paths = (payload.config.endpoints as Endpoint[]).map((e) => `${e.method} ${e.path}`).filter((p) => p.includes('/hats')).sort()
       expect(JSON.stringify(payload.config.endpoints).toLowerCase()).not.toContain('trusted')
-      expect(paths).toEqual(['get /hats', 'get /hats/confirm', 'post /hats/confirm', 'post /hats/link', 'post /hats/switch', 'post /hats/unlink'])
+      expect(paths).toEqual(['get /hats', 'get /hats/accounts', 'get /hats/confirm', 'post /hats/confirm', 'post /hats/decouple', 'post /hats/link', 'post /hats/switch', 'post /hats/unlink'])
       const c = await make()
       const before = await snap()
       const user = { ...admin, collection: 'users' } as never

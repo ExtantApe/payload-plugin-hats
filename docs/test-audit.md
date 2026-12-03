@@ -2,6 +2,31 @@
 
 Newest first.
 
+## 2026-12-02: listing, unlinking, decoupling, disabling, audit and the step-up challenge
+
+Suite: 319 tests before, 427 after.
+
+- New promises: the refusal table in the README, row for row; unlinking another account needs an approved account, an unapproved set or a controller; a decouple ends every session through the set and leaves the accounts whole; a disable never touches the caller, a protected account or an unapproved invitee; `audit` runs before the commit and a throw refuses; a switch into a disabled account is refused and leaves no session; `stepUp.challenge` fires only when a code is needed and absent; the collections stay closed and disable has no endpoint.
+- Always covered (access, refusals, fail closed), all in `test/accounts.test.ts`, on MongoDB with and without transactions. Each new table row has a test named "row:" that checks status, reason and an unchanged snapshot of sets, rows, requests, session records and accounts:
+  - Any call: "row: any call without a signed-in account in a Hats session is refused (signIn 401)", five functions, three kinds of request.
+  - Any write: "row: any write goes ahead only when blocked answers null (blocked 409)", four answers, plus the action names.
+  - Own listing: "row: listLinkedAccounts for yourself is always open, in a blocked session too".
+  - Listing for `of`: "row: listLinkedAccounts for another account is for a controller only (notAllowed 403)", five not-true answers and the option absent.
+  - Own unlink: "row: unlinkAccount yourself always works, for an account canBeLinked refuses and a disabled one too".
+  - Unlink another: "row: unlinkAccount another (notAllowed 403; an unconfirmed account answers notInSet)", nine ids that aren't exact.
+  - Decouple: "row: decouple (notAllowed 403, notInSet 404)".
+  - Disable: "row: disableAccount and disableAll need canControlAccounts to answer exactly true (notAllowed 403)".
+  - Self: "row: disabling the acting account, or the account the session signed in with, is refused (cannotDisableSelf 403)".
+  - Protected: "row: disabling a protected account is refused (protectedAccount 403)", four answers that aren't `false`.
+  - Invitee: "row: an unapproved invitee in the set is never touched by a disable".
+  - Disabled switch: "row: any switch into a disabled account is refused (disabled 403), with and without a remembered code".
+  - Hooks: "row: a host hook that throws never goes ahead (audit auditFailed 500, apply failed 500, blocked 409)".
+  - The `requestLink`, `linkTrusted` and `notAvailable` rows keep their tests in `test/linking.test.ts`.
+- Covered, behavior: disable calls `apply` once per account, ends sessions and skips disabled accounts; `decouple` on both disables; `dryRun`; `disableOff`; the challenge with a code absent, wrong, good, remembered per account and per set; `verify` gets `hat`; audit entries for each action; "the new functions open no door".
+- Covered, races with a real overlap: "at the same moment" (a confirmation against a decouple with writes held until both read, then a plain overlap; two unlinks and two decouples five times each; a disable between a switch's checks and its session record; an account approved into a set during `disableAll`); `apply` failing on the second account, then a rerun.
+- Changed tests: none of the 319 earlier tests needed a new expectation for the unlink rule; the endpoint list in `test/linking.test.ts` gained the two new endpoints.
+- Gaps skipped: SQL adapters and a host transaction on `req` (as in the entry below); an unlink racing an approval, and a `disableAll` racing an approver in the admin (the trusted-link version of that race is covered, and both go through the same row write); the admin account page's Unlink button against the tighter rule in a browser (the endpoint's answer is covered, and the page shows the server's reason).
+
 ## 2026-12-02: the shared link check, linkTrusted, canBeLinked, blocked's action
 
 Suite: 225 tests before, 319 after.

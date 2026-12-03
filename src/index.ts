@@ -72,10 +72,13 @@ export const hats =
     // nothing here. It runs before the site's own afterDelete hooks, inside the delete's transaction where there is
     // one. On SQL databases the foreign keys have already set these columns to null, so null rows go too. Payload runs
     // a bulk delete's documents side by side; `serial` runs this one account at a time. Any database failure in here
-    // throws, so the delete fails with it: with a transaction the whole delete is undone, and without one the caller
+    // throws, so the delete fails with it: with a transaction that Payload then ends, the whole delete is undone (a
+    // plain error in one document of a default bulk delete doesn't end it, see the README), and without one the caller
     // still gets the error (a switched session through the deleted account is refused anyway, see `applyHat`).
     // Its events (a leaving, revoked sessions) wait for the delete's transaction to commit, or for this to finish
-    // without one (see `holdEvents`). Once that transaction has ended under it, it stops writing and throws.
+    // without one (see `holdEvents`). Once that transaction has ended under it, every database call made from here
+    // is refused at the moment the adapter looks up its transaction, one already under way included (see
+    // `watchTransactions`), so nothing of it is written outside the transaction.
     const afterDelete: CollectionAfterDeleteHook = ownHook(async ({ id, req }) => holdEvents(req, async () => {
       const p = req.payload
       const me = relId(p, opts.users, id)

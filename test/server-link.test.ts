@@ -887,6 +887,48 @@ describe.each(MODES)('server linking on %s', (mode) => {
       if (mode === 'mongo') expect([deleted, revokedNow]).toEqual([4, 4])
     })
 
+    // The transaction ends between the plugin's check and the database call itself, as when a sibling document of a
+    // bulk delete fails (with `bulkOperationsSingleTransaction`, or a lost join) while this one's clean-up is running.
+    // The rollback runs right before the adapter's delete of the member row, so the interleaving is forced: the row
+    // must not be deleted outside the transaction. Once with `req.transactionID` still set (Payload has removed the
+    // session and is still aborting it) and once with it cleared.
+    for (const cleared of [false, true])
+      it(`a transaction ended just before the clean-up's own write (${cleared ? 'id cleared' : 'id still set'}): nothing written outside it`, async () => {
+        if (mode !== 'mongo') return
+        const a = await make(), b = await make()
+        const ab = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+        if (!ab.ok) throw new Error('setup')
+        const sid = await sessionFor(a, b, ab.link)
+        const req = await createLocalReq({}, payload)
+        const tx = (await payload.db.beginTransaction()) as string
+        req.transactionID = tx
+        const db = payload.db as unknown as Record<string, (args: { collection?: string }) => Promise<unknown>>
+        const orig = db.deleteOne!
+        let killed = false
+        db.deleteOne = async (args) => {
+          if (args?.collection === MEMBERS && !killed) {
+            killed = true
+            await payload.db.rollbackTransaction(tx)
+            if (cleared) delete req.transactionID
+          }
+          return orig(args)
+        }
+        let out: string
+        try {
+          events.length = 0
+          out = await payload.delete({ collection: 'users', id: b.id, overrideAccess: true, req }).then(
+            () => 'deleted',
+            (e: Error) => e.message,
+          )
+        } finally {
+          db.deleteOne = orig
+        }
+        expect(killed).toBe(true)
+        expect(out).not.toBe('deleted')
+        expect([(await rowOf(a))?.status, (await rowOf(b))?.status, await userThere(b), await revoked(sid)]).toEqual(['confirmed', 'confirmed', 1, false])
+        expect(leaving()).toEqual([])
+      })
+
     it('deleting an account leaves sets it didn’t start untouched, one whose starter was deleted before included', async () => {
       const a = await make(), b = await make(), c = await make(), d = await make(), e = await make(), loner = await make()
       const ab = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })

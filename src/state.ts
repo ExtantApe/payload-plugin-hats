@@ -143,7 +143,9 @@ export const COLLIDED = 'Hats: a linked set was being changed at the same moment
 const collided = (message: string) => message === COLLIDED || /write ?conflict|NoSuchTransaction|transaction\b[^.]*\bhas been aborted/i.test(message)
 const messageOf = (e: unknown) => String((e as { message?: unknown } | null)?.message ?? '')
 function bulkError(errors: unknown[], plain: string) {
-  return new Error(errors.map(messageOf).some(collided) ? COLLIDED : plain)
+  const messages = errors.map(messageOf)
+  // A collision says so even when later calls were then refused because it ended the transaction.
+  return new Error(messages.some(collided) ? COLLIDED : messages.includes(ENDED) ? ENDED : plain)
 }
 /** The write's own error, or COLLIDED in its place when the database refused it for a collision. */
 async function renamed<T>(write: Promise<T>): Promise<T> {
@@ -174,6 +176,15 @@ type Pending = { req: PayloadRequest; event: HatsEvent }
 const afterCommit = new Map<string | number, Pending[]>()
 /** Transactions rolled back lately, and the last transaction a hold saw on each request. */
 const ended = new Set<string | number>()
+/** Transactions the database refused a write in for a collision lately. Calls refused after that say COLLIDED. */
+const collidedIn = new Set<string | number>()
+const remember = (set: Set<string | number>, key: string | number) => {
+  set.add(key)
+  // Only the latest few matter (a bulk operation's siblings check right after); the oldest go first.
+  if (set.size > 1000) set.delete(set.values().next().value!)
+}
+/** Why a transaction ended: a collision says so, anything else is ENDED. */
+const endedError = (tx: string | number | undefined) => new Error(tx !== undefined && collidedIn.has(tx) ? COLLIDED : ENDED)
 const lastTx = new WeakMap<object, string | number>()
 // Payload leaves a promise in `transactionID` while one starts (and for good on a database without transactions). It
 // may come from another realm, so it's recognized by its `then`, and only a string or number counts as a transaction.
@@ -192,7 +203,7 @@ export const ENDED = "Hats: the transaction this change ran in ended (another ch
 /** Throws ENDED when the hold this request is in started inside a transaction that has since ended. */
 export function stillInTransaction(req: PayloadRequest | undefined) {
   const hold = req ? holds.getStore()?.get(req) : undefined
-  if (req && hold?.tx !== undefined && liveTx(req) !== hold.tx) throw new Error(ENDED)
+  if (req && hold?.tx !== undefined && liveTx(req) !== hold.tx) throw endedError(hold.tx)
 }
 
 export async function holdEvents<T>(req: PayloadRequest, fn: () => Promise<T>): Promise<T> {
@@ -205,7 +216,7 @@ export async function holdEvents<T>(req: PayloadRequest, fn: () => Promise<T>): 
     // The request's transaction was rolled back before this hook started (a sibling document failed first): its
     // clean-up would write outside any transaction, so it doesn't start.
     const was = lastTx.get(req)
-    if (was !== undefined && ended.has(was)) throw new Error(ENDED)
+    if (was !== undefined && ended.has(was)) throw endedError(was)
   }
   const hold: Hold = { queue: [], tx }
   const now = new Map(holds.getStore() ?? [])
@@ -267,13 +278,52 @@ export function watchTransactions(payload: Payload) {
       const key = keyOf(id)
       if (key !== undefined) {
         afterCommit.delete(key)
-        ended.add(key)
-        // Only the latest few matter (a bulk operation's siblings check right after); the oldest go first.
-        if (ended.size > 1000) ended.delete(ended.values().next().value!)
+        remember(ended, key)
       }
       await rollback.call(this, id)
     }
+  // Database calls made inside a hold that started in a transaction are pinned to that transaction. Payload ends a
+  // shared transaction by removing it from the adapter's open sessions and then clearing `req.transactionID`; a call
+  // that looks up its session after that (Payload's own writes for a plugin delete included) would find none, or start
+  // a new transaction, and write outside the one it belongs to. Here the call gets a request whose transaction id
+  // is read at the moment the adapter looks up its session, and refuses with ENDED when that transaction is gone, so
+  // no check-then-write gap is left.
+  const sessions = () => db.sessions as Record<string, { inTransaction?: () => boolean } | undefined> | undefined
+  const pinned = (req: PayloadRequest, tx: string | number) =>
+    Object.create(req, {
+      transactionID: {
+        enumerable: true,
+        configurable: true,
+        get() {
+          const open = sessions()
+          // An adapter without a list of open sessions can't be checked (said in the README).
+          if (!open || typeof open !== 'object') return tx
+          const session = open[String(tx)]
+          if (!session || (typeof session.inTransaction === 'function' && !session.inTransaction())) throw endedError(tx)
+          return tx
+        },
+        set() {},
+      },
+    }) as PayloadRequest
+  for (const name of PINNED) {
+    const fn = db[name]
+    if (typeof fn !== 'function') continue
+    db[name] = function (this: unknown, args?: { req?: PayloadRequest }, ...rest: unknown[]) {
+      const req = args?.req
+      const hold = req ? holds.getStore()?.get(req) : undefined
+      if (!req || hold?.tx === undefined) return (fn as (...a: unknown[]) => unknown).call(this, args, ...rest)
+      const tx = hold.tx
+      const result = (fn as (...a: unknown[]) => unknown).call(this, { ...args, req: pinned(req, tx) }, ...rest)
+      // A collision ends the transaction, and the calls refused after it then report the collision too.
+      return Promise.resolve(result).catch((error: unknown) => {
+        if (collided(messageOf(error))) remember(collidedIn, tx)
+        throw error
+      })
+    }
+  }
 }
+/** The adapter calls pinned to a hold's transaction: every read and write Payload makes for a collection. */
+const PINNED = ['count', 'create', 'deleteMany', 'deleteOne', 'find', 'findOne', 'updateMany', 'updateOne', 'upsert'] as const
 
 /**
  * An id as a relationship to `slug` stores it: a number where that collection's ids are numbers (SQL adapters by

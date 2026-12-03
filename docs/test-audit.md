@@ -2,6 +2,13 @@
 
 Newest first.
 
+## 2026-12-03: server linking after the sixth security review
+
+- New promise: once the transaction a clean-up started in has ended, no database call made from that clean-up runs, one already under way included; it is refused with the ended-transaction message when the adapter looks up its transaction.
+- Covered: `test/server-link.test.ts`, 59 cases now, 118 runs. Added: an account deleted in a host transaction that is rolled back right before the adapter deletes its member row, once with `req.transactionID` still set and once cleared; the delete fails, both member rows stay confirmed, the account stays, its session isn't revoked and no event goes out. Both fail every time without the pinning (the row is deleted outside the transaction), because the rollback is forced at that point and doesn't depend on timing. The cases return early without transactions, where there's nothing to pin. The review's probe of `bulkOperationsSingleTransaction` with a site hook refusing one account (F5) left every row in place in six of six runs, one of them refused by the new check.
+- Collisions: when a write conflict ends the transaction, Payload's later calls in the same bulk delete are refused by the new check, and they now give the collision message. The existing case of an account deletion losing to a join failed with the ended-transaction message until then.
+- Gaps skipped: single-transaction mode in this suite (the forced test covers the same gap directly; the probe checked the mode); SQL adapters, whose session list the check reads untested, as in the entries below; adapter calls outside the plugin's clean-up (Payload's own operation for the deleted document runs before the hook).
+
 ## 2026-12-03: server linking after the fifth security review
 
 - New promises: in Payload's default bulk mode, a plain database error in one account's clean-up doesn't end the shared transaction, and every session revoked in what commits is reported, the failed account's included; the asker's note on a link request goes out before any work that depends on the address, so its timing is the same for a real address and a made-up one; the commit wrapper adds no wait to a commit with nothing held.

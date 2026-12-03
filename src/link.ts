@@ -79,6 +79,8 @@ async function settle(req: PayloadRequest, what: string, fn: () => Promise<LinkR
     // A transaction id still in a promise is replaced by the id it gave, as Payload does once a transaction it
     // starts is open, so every read and write in the call sees the same transaction.
     const raw = (req as { transactionID?: unknown }).transactionID
+    // `instanceof Promise` is the check Payload's own initTransaction uses. A promise from another realm fails it and
+    // stays as it is, and the open-transaction check (txState) finds no such transaction and refuses it: it fails closed.
     if (raw instanceof Promise) (req as { transactionID?: unknown }).transactionID = await raw
     result = await fn()
   } catch (error) {
@@ -108,6 +110,8 @@ async function txState(req: PayloadRequest): Promise<TxState> {
   const raw = (req as { transactionID?: unknown }).transactionID
   // Payload sets a promise here while a transaction is starting. One that rejected never started: nothing can join it.
   let id: unknown = raw
+  // Same check as Payload's initTransaction. A promise it misses (another realm) isn't a string or number, so it is
+  // never found among the open transactions and the call is refused: it fails closed.
   if (raw instanceof Promise) {
     try {
       id = await raw

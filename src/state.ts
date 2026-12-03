@@ -162,8 +162,10 @@ async function renamed<T>(write: Promise<T>): Promise<T> {
  *   throws partway (the changes before the throw stay).
  * - With a transaction, they wait for that transaction: sent once the database has committed it, dropped if it's
  *   rolled back or its commit fails. So a delete undone by a collision, by a sibling document of the same bulk delete
- *   failing (they share one transaction), or by a site hook that throws after the plugin's never reports anything.
- *   If `fn` throws, they're dropped at once (Payload rolls the transaction back).
+ *   losing to a join (that ends the shared transaction), or by a site hook that throws after the plugin's never
+ *   reports anything. If `fn` throws while its transaction is still live, its events still wait for the commit:
+ *   Payload ends the transaction for a single delete, so they're dropped, but a bulk delete commits the documents
+ *   that didn't fail along with what the failed one changed before its throw, and those events then go out.
  */
 type Hold = { queue: HatsEvent[]; tx?: string | number }
 const holds = new AsyncLocalStorage<ReadonlyMap<object, Hold>>()
@@ -212,16 +214,24 @@ export async function holdEvents<T>(req: PayloadRequest, fn: () => Promise<T>): 
   try {
     result = await holds.run(now, fn)
   } catch (error) {
-    if (hold.tx === undefined) await sendAll(req, hold.queue)
+    await release(req, hold)
     throw error
   }
-  if (hold.tx === undefined) await sendAll(req, hold.queue)
-  else if (liveTx(req) === hold.tx) {
-    const list = afterCommit.get(hold.tx) ?? []
-    for (const event of hold.queue) list.push({ req, event })
-    if (list.length) afterCommit.set(hold.tx, list)
-  }
+  await release(req, hold)
   return result
+}
+/**
+ * Hands a hold's events on when `fn` ends, whether or not it threw: sent now without a transaction, otherwise left
+ * for the commit while the transaction is still the live one. A throw doesn't drop them by itself, because Payload
+ * doesn't always end the transaction for it (a bulk delete commits the documents that didn't fail), and what was
+ * changed before the throw is then kept.
+ */
+async function release(req: PayloadRequest, hold: Hold) {
+  if (hold.tx === undefined) return await sendAll(req, hold.queue)
+  if (liveTx(req) !== hold.tx || !hold.queue.length) return
+  const list = afterCommit.get(hold.tx) ?? []
+  for (const event of hold.queue.splice(0)) list.push({ req, event })
+  afterCommit.set(hold.tx, list)
 }
 async function sendAll(req: PayloadRequest, queue: HatsEvent[]) {
   for (const event of queue.splice(0)) await send(req.payload, req, event)
@@ -240,21 +250,21 @@ export function watchTransactions(payload: Payload) {
   db[WATCHED] = true
   const commit = db.commitTransaction as TxFn | undefined
   const rollback = db.rollbackTransaction as TxFn | undefined
-  const keyOf = async (id: unknown) => {
-    const k = thenable(id) ? await Promise.resolve(id).catch(() => undefined) : id
-    return k == null || k === '' ? undefined : (k as string | number)
-  }
+  // A transaction id is a string or a number. A promise in its place (notx mode keeps one there) never held any
+  // events, so it is passed straight through: the wrapper adds no wait to a commit with nothing held.
+  const keyOf = (id: unknown) => (typeof id === 'string' && id !== '') || typeof id === 'number' ? id : undefined
   if (typeof commit === 'function')
     db.commitTransaction = async function (this: unknown, id?: unknown) {
-      const key = await keyOf(id)
+      const key = keyOf(id)
       const pending = key === undefined ? undefined : afterCommit.get(key)
-      if (key !== undefined) afterCommit.delete(key)
+      if (!pending) return commit.call(this, id)
+      afterCommit.delete(key!)
       await commit.call(this, id)
-      for (const p of pending ?? []) await send(payload, p.req, p.event)
+      for (const p of pending) await send(payload, p.req, p.event)
     }
   if (typeof rollback === 'function')
     db.rollbackTransaction = async function (this: unknown, id?: unknown) {
-      const key = await keyOf(id)
+      const key = keyOf(id)
       if (key !== undefined) {
         afterCommit.delete(key)
         ended.add(key)

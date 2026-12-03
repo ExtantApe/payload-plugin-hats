@@ -859,6 +859,34 @@ describe.each(MODES)('server linking on %s', (mode) => {
       }
     })
 
+    // A plain database error in one account's clean-up doesn't end Payload's shared transaction in a bulk delete: the
+    // call answers with an error and commits the rest, the failed account's writes before its error included. Every
+    // session that ends up revoked must be reported, the failed account's too.
+    it('a bulk account delete where one clean-up fails at the database: every revoked session is reported', async () => {
+      const us: User[] = []
+      const sids: string[] = []
+      for (let i = 0; i < 4; i++) {
+        const o = await make(), u = await make()
+        const l = await linkAccounts(await reqAs(null), { account: o.id, with: u.id })
+        if (!l.ok) throw new Error('setup')
+        sids.push(await sessionFor(o, u, l.link))
+        us.push(u)
+      }
+      events.length = 0
+      const out = await failing('deleteOne', LINKS, [1], () =>
+        payload.delete({ collection: 'users', where: { id: { in: us.map((u) => u.id) } }, overrideAccess: true }).then(
+          (r) => r as unknown as { errors?: unknown[] },
+          (e: Error) => e.message,
+        ),
+      )
+      expect(typeof out === 'string' || Boolean(out.errors?.length)).toBe(true)
+      const revokedNow = (await Promise.all(sids.map(revoked))).filter(Boolean).length
+      const deleted = (await Promise.all(us.map(userThere))).filter((n) => n === 0).length
+      expect(revokedNow).toBeGreaterThan(0)
+      expect(events.filter((e) => e.type === 'sessions-revoked')).toHaveLength(revokedNow)
+      if (mode === 'mongo') expect([deleted, revokedNow]).toEqual([4, 4])
+    })
+
     it('deleting an account leaves sets it didn’t start untouched, one whose starter was deleted before included', async () => {
       const a = await make(), b = await make(), c = await make(), d = await make(), e = await make(), loner = await make()
       const ab = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })

@@ -10,6 +10,8 @@ export { hatsStateOf } from './state.js'
 export { applyHat, cleanupSessions, revokeSessions } from './sessions.js'
 export { LINKS, MEMBERS, REQUESTS, SESSIONS } from './types.js'
 export type { SwitchInput, SwitchResult }
+export { approveLink, checkLinks, linkAccounts } from './link.js'
+export type { ApproveInput, LinkCheck, LinkInput, LinkProblem, LinkReason, LinkResult, LinkRowStatus } from './link.js'
 
 /**
  * Switch the signed-in person's hat or account from a site's own route, without the picker. It runs the same code as
@@ -21,7 +23,7 @@ export type { SwitchInput, SwitchResult }
  * from a GET: a GET can be started by a link on another site, and `SameSite=Lax` still sends the sign-in cookie on it.
  */
 export const switchSession = (req: PayloadRequest, input: { account?: string | number | null; hat?: string; code?: string }): Promise<SwitchResult> => runSwitch(req, input)
-export type { Hat, HatsEvent, HatsOptions, HatsState, HatsUser, StepUpContext } from './types.js'
+export type { Hat, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, StepUpContext } from './types.js'
 
 /**
  * Hats for Payload. One person can link up to `maxLinked` accounts and switch between them, and an account that

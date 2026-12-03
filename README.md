@@ -2,7 +2,7 @@
 
 Linked accounts and role hats for Payload. One person links their accounts and switches between them, and an account with several roles acts in one at a time. Switching up into a sensitive role asks for a second factor.
 
-**Status:** early, 0.x. All 238 tests pass. The server ones run against a real Payload 3.92 and MongoDB, with made-up roles and a fake second factor. The redesigned switch has unit tests for its order, gating, button markup, code screen and focus targets, and was run in a browser at 390 and 1280 px wide on a local copy of a site with made-up accounts: keyboard open, Escape, the focus trap, Cancel back to the hat, a one-tap switch and the note after it (that browser run was before the button and note changes below, and wasn't repeated). A real authenticator code wasn't tried with the new switch; the server refused the made-up code, as it should. It isn't in use on any site yet.
+**Status:** early, 0.x. All 308 tests pass. The server ones run against a real Payload 3.92 and MongoDB, with made-up roles and a fake second factor. The redesigned switch has unit tests for its order, gating, button markup, code screen and focus targets, and was run in a browser at 390 and 1280 px wide on a local copy of a site with made-up accounts: keyboard open, Escape, the focus trap, Cancel back to the hat, a one-tap switch and the note after it (that browser run was before the button and note changes below, and wasn't repeated). A real authenticator code wasn't tried with the new switch; the server refused the made-up code, as it should. It isn't in use on any site yet.
 
 ## What it does
 
@@ -14,6 +14,7 @@ Linked accounts and role hats for Payload. One person links their accounts and s
 - **One code for the whole set.** `stepUp.rememberPer: 'set'` remembers a good code for every account in the same linked set, for the same 3 hours, so one two-step covers the person. The default, `'account'`, is unchanged. An account in no set is remembered on its own either way. `stepUp.available` and `stepUp.verify` also get `signedIn` (the account that actually signed in) and `set` (the linked set's id, or `null`), so a site can check against one two-step for the person. `user` stays the account being switched into.
 - **Hidden hats.** Set `hidden: true` on a hat in `hatsOf` and it isn't offered: it's left out of the switch, out of its Back to row, and out of `GET /hats`. A linked switch that names no hat goes to the account's narrowest hat only when that hat is offered, and is refused otherwise (`chooseHat`); it never moves up to a wider one. A switch into a hidden hat is refused through `POST /hats/switch` and `switchSession` alike, with the same `chooseHat` answer an unknown hat gets, before any code is asked for. Only a missing `hidden` or exactly `false` offers a hat: any other value, `'false'` or `null` included, hides it. See **What hidden doesn't do** below.
 - **Revocation.** Unlinking, deleting a row, losing a role or deleting an account ends every session switched into or through it. Switched sessions also re-check their set on every request. An ended session's record is kept, marked revoked, so a session that Payload writes back by accident (two writes to an account's sessions at once) stays signed out. Old records are deleted once their Payload session is gone, at most 50 per switch. A switched session whose signed-in account no longer exists is refused and ended, even if the clean-up after that account's delete didn't finish. If the database fails during that clean-up, or while an unlink dissolves a set, the call answers with an error. A single delete or unlink with a transaction is then undone; in other cases the account can be deleted with some of its link rows left (see the limits under Upgrading).
+- **Linking from server code.** `linkAccounts` and `approveLink` link and approve from your own code, with no emails and the same approval rule as the admin form. `checkLinks` lists sets written by hand that break the rules. See **Linking from your own server code** below.
 - **Link limits.** Pass `limit` to rate-limit link requests. Key it by the email address as well as the person, so many accounts can't each ask for the same address. It must answer exactly `true` to allow one. Any other answer, or a throw, refuses the request with `tooMany` (429) and nothing is sent.
 
 Needs Payload sessions (`auth.useSessions`, on by default).
@@ -125,6 +126,45 @@ export async function POST(request: Request) {
 - **Call it only from a same-origin POST, never from a GET.** A link on another site can send someone to a GET, and `SameSite=Lax` sends the sign-in cookie on that top-level request, so a GET that switches would move them into a stronger account whenever a code is still remembered. Opening `/admin` may show an Enter admin screen with a button, and the code field when one is needed. The button posts. Nothing switches on the page load. `switchSession` checks this itself, and fails closed: it refuses (`notPost`, 405) unless `req.method` is POST, and refuses (`crossSite`, 403) when an `Origin` header is present and isn't this site's own origin (the request's URL or Payload's `serverURL`), or when `Sec-Fetch-Site` is present and isn't `same-origin`. The request you pass must carry the method, headers and URL, as in the sample. Also set `csrf` in your Payload config to your site's origins, so Payload's own cookie sign-in checks the same list.
 - Going back down to the account the person signed in with needs no new sign-in: the session's `via` keeps that account. With a gain-based `stepUpWhen` going down asks for no code. That holds while the link is approved and `blocked()` allows it. Unlinking, losing the role or deleting the account ends switched sessions, and the person signs in again. `onEvent`'s `switched` carries `via`, so admin work stays recorded against the staff account.
 - For one code per sitting across a person's accounts, use a gain-based `stepUpWhen` with `stepUp.rememberPer: 'set'`, and don't set `sensitive` on those hats. One code covers the whole set for `stepUp.rememberMinutes` (default 180), then it asks again. The plugin offers no "first entry ever": the expiry is what makes step-up worth having.
+
+## Linking from your own server code
+
+`linkAccounts(req, { account, with, approve? })` puts two accounts in one linked set from your own code, for example after your site has checked who the person is in its own way. `approveLink(req, { account })` approves a confirmed account. Both skip the emails: your site has already done the checking, and it tells the people involved itself. The plugin sends no email and runs no age check here. Your site decides who may be linked.
+
+```ts
+import { approveLink, linkAccounts } from '@extantape/payload-plugin-hats'
+
+// Inside your own route or hook, with the request Payload gave you (its transaction is joined).
+const result = await linkAccounts(req, { account: childId, with: parentId })
+if (!result.ok) return Response.json({ reason: result.reason }, { status: result.status })
+// Later, an approver who isn't in the set, signed in on `req`:
+const approved = await approveLink(req, { account: childId })
+```
+
+- `account` joins the set `with` is in, or the two start a new set. Both rows come out confirmed, with no token, `addedBy` set to the signed-in account (or empty when nobody is signed in) and `confirmedAt` set. Pass `approve: true` to approve them in the same call. That needs `req.user` to be an approver outside the set, as below.
+- `approveLink` acts for `req.user`, the approver signed in on the request, and takes no approver id. It runs the same rule as the admin form: `canApproveLinks` must answer exactly `true`, and an approver who is in the set, joining it, or signed in through an account in it is refused. That check comes before anything about the row, so someone who can't approve learns nothing about it.
+- Both return `{ ok: true, link, rows, already }` or `{ ok: false, status, reason, message }`, and don't throw for a refusal. `rows` lists the named accounts' rows as `{ account, status }` after the call. A repeat of a call that already happened answers `already: true` and writes nothing. Asking `linkAccounts` to approve a confirmed pair approves it.
+- Ids must be written exactly as your users collection writes them. Any other key in the input is ignored.
+- They join `req`'s transaction, so an error in your code after the call rolls the rows back with everything else. Without a transaction, the rows are written in order and removed again if a later write fails, as the email confirmation does. Invitations still open for either account are released and aren't put back by that undo. A database failure during the undo itself answers `failed`, and some rows may be left; `checkLinks` finds them.
+- The events are `link-requested` (for a new set), `link-confirmed` for each account that joined, and `link-approved` for each approval, with ids only and `source: 'server'`. They go through the same bounded path as the others: a handler that throws or hangs can't fail the call.
+- To move an account to another set, unlink it, then link it, in one transaction. There is no move function.
+
+| Reason | Status | When |
+| --- | --- | --- |
+| `linkingOff` | 409 | `canApproveLinks` isn't set, so linking is off. |
+| `blocked` | 409 | `blocked(req)` refuses, or throws. |
+| `notAccount` | 404 | An id isn't exact, or there's no such account. |
+| `sameAccount` | 400 | `account` and `with` are the same. |
+| `otherSet` | 409 | `account` is already in a different set. |
+| `setFull` | 409 | The set would pass `maxLinked`, or its approved accounts would. |
+| `notApprover` | 403 | Approving, and `req.user` isn't an approver. |
+| `ownSet` | 403 | Approving a set the approver is in, is joining, or signed in through. |
+| `notConfirmed` | 409 | The account's row is still waiting for its email, or, for `approveLink`, it's in no set. |
+| `failed` | 500 | Anything else went wrong. The call's writes are undone, as above. |
+
+Show people one plain message for every refusal, such as "Those accounts couldn't be linked. Ask an administrator." The reasons are for your logs and your own code.
+
+`checkLinks(payload)` reads every set and returns only the ones that break the plugin's rules, as `{ link, problems, rows }` with ids only: `overFull` (more than `maxLinked` rows), `alone` (one account), `noApprover` (approved with no approver), `selfApproved` (approved by an account in the set), `liveToken` (a confirmed or approved row that still has a token), `missingAccount` and `missingSet`. It changes nothing. Run it once after writing link rows by hand, or after an import.
 
 ## Upgrading from 0.4.0
 

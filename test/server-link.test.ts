@@ -1,0 +1,588 @@
+import { mongooseAdapter } from '@payloadcms/db-mongodb'
+import { MongoMemoryReplSet } from 'mongodb-memory-server'
+import { buildConfig, createLocalReq, getPayload, type Payload, type PayloadRequest } from 'payload'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+
+import { approveLink, checkLinks, hats, linkAccounts, LINKS, MEMBERS, REQUESTS, type HatsEvent, type LinkResult } from '../src/index.js'
+import { asPlugin, attachState, hashToken, newToken } from '../src/state.js'
+import type { ResolvedHatsOptions } from '../src/types.js'
+
+/**
+ * The server linking API: `linkAccounts`, `approveLink` and `checkLinks`. On MongoDB with transactions and without
+ * them (`transactionOptions: false`), with made-up accounts. A failure is injected into the database adapter, once,
+ * at a named call.
+ */
+const MODES = ['mongo', 'mongo-notx'] as const
+type Mode = (typeof MODES)[number]
+type Id = string | number
+type User = { id: Id; email: string; maintainer?: boolean; collection?: string }
+const PW = 'correct-horse-battery'
+
+let mongo: MongoMemoryReplSet
+const instances: Payload[] = []
+beforeAll(async () => {
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger', ip: '127.0.0.1' } })
+}, 120_000)
+afterAll(async () => {
+  for (const p of instances) await p.destroy()
+  await mongo?.stop()
+})
+
+/** Truthy answers that aren't `true`, and a thrown error: every one must be a no. */
+const NOT_TRUE: [string, () => unknown][] = [
+  ["'yes'", () => 'yes'],
+  ['1', () => 1],
+  ['a thrown error', () => {
+    throw new Error('approver store down')
+  }],
+]
+/** `blocked` answers that refuse. */
+const BLOCKING: [string, () => unknown][] = [
+  ['a reason', () => 'Stop masquerading first.'],
+  ['true', () => true],
+  ["'no'", () => 'no'],
+  ['a thrown error', () => {
+    throw new Error('blocked store down')
+  }],
+]
+
+describe.each(MODES)('server linking on %s', (mode) => {
+  let payload: Payload
+  const events: HatsEvent[] = []
+  const answers: { approve?: () => unknown; blocked?: () => unknown; event?: (e: HatsEvent) => unknown } = {}
+  const inj = { target: '', armed: false, fired: false, skip: 0 }
+  const logs: string[] = []
+
+  beforeAll(async () => {
+    const config = await buildConfig({
+      secret: 'test-secret-not-for-production',
+      telemetry: false,
+      typescript: { autoGenerate: false },
+      db: mongooseAdapter({ url: mongo.getUri(`hats-server-${mode}`), ensureIndexes: true, ...(mode === 'mongo-notx' ? { transactionOptions: false as const } : {}) }),
+      collections: [
+        {
+          slug: 'users',
+          auth: true,
+          fields: [
+            { name: 'maintainer', type: 'checkbox' },
+            { name: 'name', type: 'text' },
+            { name: 'birthDate', type: 'date' }, // as an age check might store it; the plugin never reads it
+          ],
+        },
+      ],
+      plugins: [
+        hats({
+          hatsOf: () => [{ id: 'member', label: 'Member' }, { id: 'helper', label: 'Helper' }],
+          wear: (u) => ({ ...u }),
+          canApproveLinks: ({ user }) => (answers.approve ? (answers.approve() as boolean) : (user as User).maintainer === true),
+          blocked: () => (answers.blocked ? (answers.blocked() as string | null) : null),
+          sendEmail: async () => {},
+          linkAnswerMs: 0,
+          onEvent: (e) => {
+            events.push(e)
+            if (answers.event) return answers.event(e) as void
+          },
+        }),
+      ],
+    })
+    payload = await getPayload({ config, key: `hats-server-${mode}` })
+    instances.push(payload)
+    for (const level of ['info', 'warn', 'error'] as const) {
+      const orig = payload.logger[level].bind(payload.logger)
+      ;(payload.logger as unknown as Record<string, unknown>)[level] = (...args: unknown[]) => {
+        logs.push(JSON.stringify(args, (_k, v) => (v instanceof Error ? { name: v.name, message: v.message } : v)))
+        return (orig as (...a: unknown[]) => void)(...args)
+      }
+    }
+    const db = payload.db as unknown as Record<string, (args: { collection?: string }) => Promise<unknown>>
+    for (const m of ['find', 'findOne', 'count', 'create', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany']) {
+      const orig = db[m]!.bind(payload.db)
+      db[m] = async (args) => {
+        if (inj.armed && !inj.fired && `${m}:${args?.collection}` === inj.target) {
+          if (inj.skip > 0) inj.skip--
+          else {
+            inj.fired = true
+            throw new Error('made-up database failure')
+          }
+        }
+        return orig(args)
+      }
+    }
+  }, 120_000)
+
+  beforeEach(() => {
+    events.length = 0
+    logs.length = 0
+    delete answers.approve
+    delete answers.blocked
+    delete answers.event
+    Object.assign(inj, { target: '', armed: false, fired: false, skip: 0 })
+  })
+
+  let n = 0
+  const make = async (extra: Partial<User> & { name?: string; birthDate?: string } = {}) =>
+    (await payload.create({ collection: 'users', data: { email: `s-${mode}-${++n}@example.invalid`, password: PW, name: `Made-up Person ${n}`, birthDate: '2015-01-01T00:00:00.000Z', ...extra } as never })) as unknown as User
+  /** A request as server code builds one: signed in as `user` (or nobody), optionally switched in through `via`. */
+  const reqAs = async (user?: User | null, via?: User) => {
+    const req = (await createLocalReq({ user: (user ? { ...user, collection: 'users' } : undefined) as never }, payload)) as PayloadRequest
+    if (!user) req.user = null
+    else if (via) attachState(req.user as object, { sid: 'made-up', hat: null, via: String(via.id), link: null })
+    return req
+  }
+  const approver = () => make({ maintainer: true })
+  const snapshot = async () => ({
+    members: (await payload.count({ collection: MEMBERS as never, overrideAccess: true })).totalDocs,
+    links: (await payload.count({ collection: LINKS as never, overrideAccess: true })).totalDocs,
+    rows: JSON.stringify((await payload.find({ collection: MEMBERS as never, overrideAccess: true, limit: 0, pagination: false, depth: 0, sort: 'id' })).docs.map((d) => [d.id, (d as { status?: string }).status])),
+  })
+  const rowOf = async (u: User) => (await payload.find({ collection: MEMBERS as never, where: { user: { equals: u.id } }, overrideAccess: true, showHiddenFields: true, depth: 0, limit: 1 })).docs[0] as unknown as Record<string, unknown> | undefined
+  const sizeOf = async (link: Id) => (await payload.count({ collection: MEMBERS as never, where: { link: { equals: link } }, overrideAccess: true })).totalDocs
+  /** A set written straight through the adapter, as a host's own code might have. */
+  async function rawSet(rows: Array<{ user: Id | null; status?: string; approvedBy?: Id | null; tokenHash?: string }>, link?: Id) {
+    const set = link ?? ((await payload.db.create({ collection: LINKS, data: { label: 'Written by hand' } })) as { id: Id }).id
+    for (const r of rows) await payload.db.create({ collection: MEMBERS, data: { link: set, status: 'confirmed', ...r } })
+    return set
+  }
+  const expectRefused = (r: LinkResult, reason: string, status: number) => {
+    expect(r).toMatchObject({ ok: false, reason, status })
+    expect(typeof (r as { message: string }).message).toBe('string')
+  }
+
+  describe('linkAccounts', () => {
+    it('starts a set from two unlinked accounts: one set, two confirmed rows, no token, events in order', async () => {
+      const a = await make(), b = await make(), staff = await make()
+      const r = await linkAccounts(await reqAs(staff), { account: a.id, with: b.id })
+      expect(r).toMatchObject({ ok: true, already: false })
+      if (!r.ok) return
+      expect(await sizeOf(r.link)).toBe(2)
+      const rows = [await rowOf(a), await rowOf(b)]
+      for (const row of rows) {
+        expect(row).toMatchObject({ status: 'confirmed' })
+        expect(row!.tokenHash ?? null).toBeNull()
+        expect(row!.confirmedAt).toBeTruthy()
+        expect(String(row!.addedBy)).toBe(String(staff.id))
+        expect(row!.approvedBy ?? null).toBeNull()
+      }
+      expect(r.rows).toEqual([{ account: a.id, status: 'confirmed' }, { account: b.id, status: 'confirmed' }])
+      expect(events.map((e) => `${e.type}:${'account' in e ? e.account : ''}`)).toEqual([`link-requested:${a.id}`, `link-confirmed:${b.id}`, `link-confirmed:${a.id}`])
+      for (const e of events) expect((e as { source?: string }).source).toBe('server')
+    })
+
+    it('joins an existing set, and writes rows with no signed-in user', async () => {
+      const a = await make(), b = await make(), c = await make()
+      const first = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      events.length = 0
+      const r = await linkAccounts(await reqAs(null), { account: c.id, with: a.id })
+      expect(r).toMatchObject({ ok: true, already: false, link: first.ok ? first.link : 'x' })
+      expect((await rowOf(c))!.addedBy ?? null).toBeNull()
+      expect(events.map((e) => e.type)).toEqual(['link-confirmed'])
+    })
+
+    it('approves on the way in when an approver outside the set asks', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      const r = await linkAccounts(await reqAs(boss), { account: a.id, with: b.id, approve: true })
+      expect(r).toMatchObject({ ok: true, rows: [{ status: 'approved' }, { status: 'approved' }] })
+      const row = (await rowOf(a))!
+      expect(String(row.approvedBy)).toBe(String(boss.id))
+      expect(row.approvedAt).toBeTruthy()
+      expect(events.map((e) => e.type)).toEqual(['link-requested', 'link-confirmed', 'link-confirmed', 'link-approved', 'link-approved'])
+    })
+
+    it('answers a repeat with already: true, writing nothing and firing nothing', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      await linkAccounts(await reqAs(boss), { account: a.id, with: b.id })
+      events.length = 0
+      const before = await snapshot()
+      for (const input of [{ account: a.id, with: b.id }, { account: b.id, with: a.id }]) expect(await linkAccounts(await reqAs(boss), input)).toMatchObject({ ok: true, already: true })
+      expect(await snapshot()).toEqual(before)
+      expect(events).toEqual([])
+      // Asking for approval of a confirmed row in the same set approves it; asking again is a repeat.
+      expect(await linkAccounts(await reqAs(boss), { account: a.id, with: b.id, approve: true })).toMatchObject({ ok: true, already: false })
+      expect(events.map((e) => e.type)).toEqual(['link-approved'])
+      events.length = 0
+      expect(await linkAccounts(await reqAs(boss), { account: a.id, with: b.id, approve: true })).toMatchObject({ ok: true, already: true })
+      expect(await linkAccounts(await reqAs(null), { account: a.id, with: b.id })).toMatchObject({ ok: true, already: true })
+      expect(events).toEqual([])
+    })
+
+    it('releases open invitations held by either account', async () => {
+      const a = await make(), b = await make(), stranger = await make()
+      const req = await createLocalReq({}, payload)
+      const held = await asPlugin(req, () =>
+        payload.create({ collection: REQUESTS as never, data: { requestedBy: stranger.id, account: a.id, holds: `account:${String(a.id)}`, tokenHash: hashToken(newToken()), expiresAt: new Date(Date.now() + 3_600_000).toISOString() } as never, overrideAccess: true, req }),
+      )
+      expect(await linkAccounts(await reqAs(null), { account: a.id, with: b.id })).toMatchObject({ ok: true })
+      const after = (await payload.findByID({ collection: REQUESTS as never, id: held.id, overrideAccess: true, depth: 0 })) as unknown as Record<string, unknown>
+      expect(after.account ?? null).toBeNull()
+      expect(after.tokenHash ?? null).toBeNull()
+      expect(String(after.holds)).toMatch(/^none:/)
+    })
+
+    it('joins the caller’s transaction: a host error after the call rolls the rows back too', async () => {
+      if (mode !== 'mongo') return
+      const a = await make(), b = await make()
+      const req = await reqAs(null)
+      const before = await snapshot()
+      req.transactionID = (await payload.db.beginTransaction()) as never
+      expect(await linkAccounts(req, { account: a.id, with: b.id })).toMatchObject({ ok: true })
+      await payload.db.rollbackTransaction(req.transactionID as never)
+      expect(await snapshot()).toEqual(before)
+    })
+
+    it('rows it wrote unlink like any other: the set of two dissolves', async () => {
+      const a = await make(), b = await make()
+      const r = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      const row = (await rowOf(a))!
+      await payload.delete({ collection: MEMBERS as never, id: row.id as Id, overrideAccess: true })
+      expect(r.ok && (await sizeOf(r.link))).toBe(0)
+    })
+  })
+
+  describe('refusals write nothing and fire nothing', () => {
+    async function refusedClean(fn: () => Promise<LinkResult>, reason: string, status: number) {
+      const before = await snapshot()
+      events.length = 0
+      expectRefused(await fn(), reason, status)
+      expect(await snapshot()).toEqual(before)
+      expect(events).toEqual([])
+    }
+
+    it('linkingOff when canApproveLinks isn’t set', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      const opts = payload.config.custom!.hats as ResolvedHatsOptions
+      const saved = opts.canApproveLinks
+      opts.canApproveLinks = undefined
+      try {
+        await refusedClean(async () => linkAccounts(await reqAs(boss), { account: a.id, with: b.id }), 'linkingOff', 409)
+        await refusedClean(async () => approveLink(await reqAs(boss), { account: a.id }), 'linkingOff', 409)
+      } finally {
+        opts.canApproveLinks = saved
+      }
+    })
+
+    for (const [what, answer] of BLOCKING)
+      it(`blocked when the site’s check answers ${what}`, async () => {
+        const a = await make(), b = await make(), boss = await approver()
+        answers.blocked = answer
+        await refusedClean(async () => linkAccounts(await reqAs(boss), { account: a.id, with: b.id }), 'blocked', 409)
+        await refusedClean(async () => approveLink(await reqAs(boss), { account: a.id }), 'blocked', 409)
+      })
+
+    it('notAccount for ids that aren’t exact, and for accounts that don’t exist', async () => {
+      const a = await make(), boss = await approver()
+      const gone = await make()
+      await payload.delete({ collection: 'users', id: gone.id, overrideAccess: true })
+      const s = String(a.id)
+      // The eleven spellings the unlink test uses, plus a missing account.
+      const bad: unknown[] = [` ${s}`, `${s} `, `${s}x`, s.toUpperCase() === s ? `${s}z` : s.toUpperCase(), '', null, undefined, { id: a.id }, [a.id], true, 1.5, gone.id]
+      for (const id of bad) {
+        await refusedClean(async () => linkAccounts(await reqAs(boss), { account: id as Id, with: a.id }), 'notAccount', 404)
+        await refusedClean(async () => linkAccounts(await reqAs(boss), { account: a.id, with: id as Id }), 'notAccount', 404)
+        await refusedClean(async () => approveLink(await reqAs(boss), { account: id as Id }), 'notAccount', 404)
+      }
+    })
+
+    it('sameAccount for one account twice', async () => {
+      const a = await make()
+      await refusedClean(async () => linkAccounts(await reqAs(null), { account: a.id, with: a.id }), 'sameAccount', 400)
+    })
+
+    it('otherSet when the account is in a different set', async () => {
+      const a = await make(), b = await make(), c = await make(), d = await make()
+      await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      await linkAccounts(await reqAs(null), { account: c.id, with: d.id })
+      await refusedClean(async () => linkAccounts(await reqAs(null), { account: a.id, with: c.id }), 'otherSet', 409)
+      const e = await make()
+      await refusedClean(async () => linkAccounts(await reqAs(null), { account: a.id, with: e.id }), 'otherSet', 409)
+    })
+
+    it('setFull at maxLinked on link, on a set written past it by hand, and on approve', async () => {
+      const [a, b, c, d, e] = [await make(), await make(), await make(), await make(), await make()]
+      await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      await linkAccounts(await reqAs(null), { account: c.id, with: a.id })
+      await linkAccounts(await reqAs(null), { account: d.id, with: a.id })
+      await refusedClean(async () => linkAccounts(await reqAs(null), { account: e.id, with: a.id }), 'setFull', 409)
+      // Five rows written by hand, four approved: nothing more joins, and the fifth can't be approved.
+      const users = [await make(), await make(), await make(), await make(), await make()]
+      const boss = await approver()
+      await rawSet(users.map((u, i) => ({ user: u.id, status: i < 4 ? 'approved' : 'confirmed', approvedBy: i < 4 ? boss.id : null })))
+      const f = await make()
+      await refusedClean(async () => linkAccounts(await reqAs(boss), { account: f.id, with: users[0]!.id }), 'setFull', 409)
+      await refusedClean(async () => approveLink(await reqAs(boss), { account: users[4]!.id }), 'setFull', 409)
+    })
+
+    it('notApprover with nobody signed in, and for every answer that isn’t exactly true', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      await refusedClean(async () => linkAccounts(await reqAs(null), { account: a.id, with: b.id, approve: true }), 'notApprover', 403)
+      await refusedClean(async () => linkAccounts(await reqAs(await make()), { account: a.id, with: b.id, approve: true }), 'notApprover', 403)
+      for (const [, answer] of NOT_TRUE) {
+        answers.approve = answer
+        await refusedClean(async () => linkAccounts(await reqAs(boss), { account: a.id, with: b.id, approve: true }), 'notApprover', 403)
+      }
+      delete answers.approve
+      await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      await refusedClean(async () => approveLink(await reqAs(null), { account: a.id }), 'notApprover', 403)
+      for (const [, answer] of NOT_TRUE) {
+        answers.approve = answer
+        await refusedClean(async () => approveLink(await reqAs(boss), { account: a.id }), 'notApprover', 403)
+      }
+    })
+
+    it('ownSet for an approver in the set, joining it, or signed in through an account in it', async () => {
+      const a = await make(), b = await make()
+      const insider = await approver()
+      // Joining the set they approve.
+      await refusedClean(async () => linkAccounts(await reqAs(insider), { account: insider.id, with: a.id, approve: true }), 'ownSet', 403)
+      await refusedClean(async () => linkAccounts(await reqAs(insider), { account: a.id, with: insider.id, approve: true }), 'ownSet', 403)
+      await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      await linkAccounts(await reqAs(null), { account: insider.id, with: a.id })
+      const c = await make()
+      // In the set already.
+      await refusedClean(async () => linkAccounts(await reqAs(insider), { account: c.id, with: a.id, approve: true }), 'ownSet', 403)
+      await refusedClean(async () => approveLink(await reqAs(insider), { account: a.id }), 'ownSet', 403)
+      // An approver account outside the set, signed in through one inside it.
+      const staff = await approver()
+      await refusedClean(async () => approveLink(await reqAs(staff, a), { account: b.id }), 'ownSet', 403)
+      await refusedClean(async () => linkAccounts(await reqAs(staff, a), { account: c.id, with: b.id, approve: true }), 'ownSet', 403)
+    })
+
+    it('notConfirmed for a row still waiting for its email, and for an account in no set', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      await rawSet([{ user: a.id, status: 'requested', tokenHash: hashToken(newToken()) }, { user: b.id }])
+      await refusedClean(async () => approveLink(await reqAs(boss), { account: a.id }), 'notConfirmed', 409)
+      await refusedClean(async () => linkAccounts(await reqAs(null), { account: a.id, with: b.id }), 'notConfirmed', 409)
+      await refusedClean(async () => approveLink(await reqAs(boss), { account: (await make()).id }), 'notConfirmed', 409)
+    })
+
+    it('extra input keys loosen nothing', async () => {
+      const [a, b, c, d, e] = [await make(), await make(), await make(), await make(), await make()]
+      await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      await linkAccounts(await reqAs(null), { account: c.id, with: a.id })
+      await linkAccounts(await reqAs(null), { account: d.id, with: a.id })
+      const extra = { overrideAccess: true, maxLinked: 99, status: 'approved', context: { hatsInternal: true }, approvedBy: a.id }
+      await refusedClean(async () => linkAccounts(await reqAs(null), { account: e.id, with: a.id, ...extra } as never), 'setFull', 409)
+      const f = await make(), g = await make()
+      await refusedClean(async () => linkAccounts(await reqAs(null), { account: f.id, with: g.id, approve: true, ...extra } as never), 'notApprover', 403)
+      await refusedClean(async () => approveLink(await reqAs(null), { account: a.id, ...extra } as never), 'notApprover', 403)
+    })
+
+    it('a raw create on hat-members with overrideAccess is still refused', async () => {
+      const a = await make(), b = await make()
+      const r = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      const c = await make()
+      await expect(payload.create({ collection: MEMBERS as never, data: { link: r.ok ? r.link : null, user: c.id, status: 'approved' } as never, overrideAccess: true })).rejects.toThrow()
+    })
+
+    it('no reason or message depends on any account field beyond existence and set membership', async () => {
+      const boss = await approver()
+      const shapes: string[] = []
+      for (const extra of [{ birthDate: '2016-06-01T00:00:00.000Z', name: 'Made-up Child' }, { birthDate: '1980-06-01T00:00:00.000Z', name: 'Made-up Adult' }]) {
+        const x = await make(extra), y = await make(extra), z = await make(extra), w = await make(extra)
+        await linkAccounts(await reqAs(null), { account: x.id, with: y.id })
+        await linkAccounts(await reqAs(null), { account: z.id, with: w.id })
+        const results = [
+          await linkAccounts(await reqAs(null), { account: x.id, with: z.id }),
+          await linkAccounts(await reqAs(null), { account: x.id, with: x.id }),
+          await linkAccounts(await reqAs(null), { account: x.id, with: y.id, approve: true }),
+          await approveLink(await reqAs(boss, x), { account: y.id }),
+        ]
+        shapes.push(JSON.stringify(results))
+      }
+      expect(shapes[0]).toBe(shapes[1])
+    })
+  })
+
+  describe('approveLink', () => {
+    it('moves confirmed to approved, fills approvedBy and approvedAt, and a repeat is already', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      events.length = 0
+      const r = await approveLink(await reqAs(boss), { account: a.id })
+      expect(r).toMatchObject({ ok: true, already: false, rows: [{ account: a.id, status: 'approved' }] })
+      const row = (await rowOf(a))!
+      expect(String(row.approvedBy)).toBe(String(boss.id))
+      expect(row.approvedAt).toBeTruthy()
+      expect(events).toHaveLength(1)
+      events.length = 0
+      const before = await snapshot()
+      expect(await approveLink(await reqAs(boss), { account: a.id })).toMatchObject({ ok: true, already: true })
+      expect(await snapshot()).toEqual(before)
+      expect(events).toEqual([])
+    })
+  })
+
+  describe('events', () => {
+    it('carry ids only, with source server, and no names, emails or birth dates', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      await linkAccounts(await reqAs(boss), { account: a.id, with: b.id })
+      await approveLink(await reqAs(boss), { account: a.id })
+      const keys: Record<string, string[]> = {
+        'link-requested': ['account', 'by', 'link', 'req', 'source', 'type'],
+        'link-confirmed': ['account', 'link', 'payload', 'source', 'type'],
+        'link-approved': ['account', 'by', 'link', 'req', 'source', 'type'],
+      }
+      expect(events.map((e) => e.type)).toEqual(['link-requested', 'link-confirmed', 'link-confirmed', 'link-approved'])
+      for (const e of events) {
+        expect(Object.keys(e).sort()).toEqual(keys[e.type])
+        const plain = Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'req' && k !== 'payload'))
+        for (const [k, v] of Object.entries(plain)) if (k !== 'type' && k !== 'source') expect(typeof v).toBe('string')
+        const text = JSON.stringify(plain)
+        expect(text).not.toMatch(/@|Made-up|2015/)
+      }
+    })
+
+    it('the admin form’s approval goes through the bounded path: a throwing handler can’t fail it', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      answers.event = (e) => {
+        if (e.type === 'link-approved') throw new Error(`made-up handler failure about ${a.email}`)
+      }
+      const row = (await rowOf(a))!
+      await payload.update({ collection: MEMBERS as never, id: row.id as Id, data: { status: 'approved' } as never, user: { ...boss, collection: 'users' } as never, overrideAccess: false })
+      expect((await rowOf(a))!.status).toBe('approved')
+      expect(events.map((e) => e.type)).toContain('link-approved')
+      expect(logs.join('\n')).not.toContain('@example.invalid')
+      expect((events.find((e) => e.type === 'link-approved') as { source?: string }).source).toBeUndefined()
+    })
+
+    it('a throwing or hanging handler doesn’t fail a server link, and the log holds only a safe name', async () => {
+      const a = await make(), b = await make(), c = await make()
+      answers.event = () => {
+        throw new Error(`made-up handler failure about ${a.email}`)
+      }
+      expect(await linkAccounts(await reqAs(null), { account: a.id, with: b.id })).toMatchObject({ ok: true })
+      expect(logs.join('\n')).not.toContain('@example.invalid')
+      answers.event = () => new Promise(() => {})
+      const started = Date.now()
+      expect(await linkAccounts(await reqAs(null), { account: c.id, with: a.id })).toMatchObject({ ok: true })
+      expect(Date.now() - started).toBeLessThan(5_000)
+    })
+  })
+
+  describe('failures and races', () => {
+    // Each write a new set makes: the set, the first row, the second row. The release of invitations is below.
+    for (const [target, skip] of [['create:hat-links', 0], ['create:hat-members', 0], ['create:hat-members', 1]] as const)
+      it(`a database error at ${target}${skip ? ' (second)' : ''} is failed, with every row undone`, async () => {
+        const a = await make(), b = await make()
+        const before = await snapshot()
+        Object.assign(inj, { target, armed: true, fired: false, skip })
+        const r = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+        const fired = inj.fired
+        Object.assign(inj, { target: '', armed: false })
+        expect(fired).toBe(true)
+        expectRefused(r, 'failed', 500)
+        expect(await snapshot()).toEqual(before)
+        expect(events).toEqual([])
+      })
+
+    it('a database error releasing an open invitation is failed, with every row undone', async () => {
+      const a = await make(), b = await make(), stranger = await make()
+      const req = await createLocalReq({}, payload)
+      await asPlugin(req, () =>
+        payload.create({ collection: REQUESTS as never, data: { requestedBy: stranger.id, account: a.id, holds: `account:${String(a.id)}`, tokenHash: hashToken(newToken()), expiresAt: new Date(Date.now() + 3_600_000).toISOString() } as never, overrideAccess: true, req }),
+      )
+      const before = await snapshot()
+      Object.assign(inj, { target: 'updateOne:hat-requests', armed: true, fired: false, skip: 0 })
+      const r = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      const fired = inj.fired
+      Object.assign(inj, { target: '', armed: false })
+      expect(fired).toBe(true)
+      expectRefused(r, 'failed', 500)
+      expect(await snapshot()).toEqual(before)
+      expect(events).toEqual([])
+    })
+
+    it('a database error while approving is failed, and the row stays confirmed', async () => {
+      const a = await make(), b = await make(), boss = await approver()
+      await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      events.length = 0
+      Object.assign(inj, { target: 'updateOne:hat-members', armed: true, fired: false, skip: 0 })
+      const r = await approveLink(await reqAs(boss), { account: a.id })
+      const fired = inj.fired
+      Object.assign(inj, { target: '', armed: false })
+      expect(fired).toBe(true)
+      expectRefused(r, 'failed', 500)
+      expect((await rowOf(a))!.status).toBe('confirmed')
+      expect(events).toEqual([])
+    })
+
+    it('two calls putting one account into two sets at once: one succeeds, one gets otherSet', async () => {
+      const a = await make(), b = await make(), c = await make()
+      const results = await Promise.all([linkAccounts(await reqAs(null), { account: a.id, with: b.id }), linkAccounts(await reqAs(null), { account: a.id, with: c.id })])
+      expect(results.filter((r) => r.ok)).toHaveLength(1)
+      expect(results.find((r) => !r.ok)).toMatchObject({ reason: 'otherSet' })
+      expect(await payload.count({ collection: MEMBERS as never, where: { user: { equals: a.id } }, overrideAccess: true }).then((x) => x.totalDocs)).toBe(1)
+      // The loser's set and row were undone.
+      const loser = results[0]!.ok ? c : b
+      expect(await rowOf(loser)).toBeUndefined()
+    })
+
+    it('several calls filling one set at once never leave more than maxLinked rows', async () => {
+      for (let round = 0; round < 3; round++) {
+        const a = await make(), b = await make()
+        const r = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+        const joiners = [await make(), await make(), await make(), await make()]
+        await Promise.all(joiners.map(async (j) => linkAccounts(await reqAs(null), { account: j.id, with: a.id })))
+        expect(await sizeOf(r.ok ? r.link : 'x')).toBeLessThanOrEqual(4)
+      }
+    })
+
+    it('an account deleted during the call leaves no row pointing at it', async () => {
+      const a = await make(), b = await make()
+      answers.event = undefined
+      // Delete the joining account just after its row is written, before the call checks again.
+      let armed = true
+      const db = payload.db as unknown as Record<string, (args: { collection?: string; data?: { user?: unknown } }) => Promise<unknown>>
+      const orig = db.create!
+      db.create = async (args) => {
+        const out = await orig(args)
+        if (armed && args.collection === MEMBERS && String(args.data?.user) === String(a.id)) {
+          armed = false
+          await payload.db.deleteOne({ collection: 'users', where: { id: { equals: a.id } } })
+        }
+        return out
+      }
+      try {
+        expectRefused(await linkAccounts(await reqAs(null), { account: a.id, with: b.id }), 'notAccount', 404)
+      } finally {
+        db.create = orig
+      }
+      expect(await rowOf(a)).toBeUndefined()
+      expect(await rowOf(b)).toBeUndefined()
+    })
+  })
+
+  describe('checkLinks', () => {
+    it('lists hand-written sets that break the rules, by id only, and changes nothing', async () => {
+      const boss = await approver()
+      const good = await linkAccounts(await reqAs(null), { account: (await make()).id, with: (await make()).id })
+      const five = [await make(), await make(), await make(), await make(), await make()]
+      const over = await rawSet(five.map((u) => ({ user: u.id })))
+      const p = [await make(), await make()]
+      const noApprover = await rawSet([{ user: p[0]!.id, status: 'approved' }, { user: p[1]!.id }])
+      const q = [await make(), await make()]
+      const self = await rawSet([{ user: q[0]!.id, status: 'approved', approvedBy: q[1]!.id }, { user: q[1]!.id }])
+      const t = [await make(), await make()]
+      const token = await rawSet([{ user: t[0]!.id, tokenHash: hashToken(newToken()) }, { user: t[1]!.id }])
+      const alone = await rawSet([{ user: (await make()).id }])
+      const gone = await make()
+      const missing = await rawSet([{ user: gone.id }, { user: (await make()).id }])
+      await payload.db.deleteOne({ collection: 'users', where: { id: { equals: gone.id } } })
+      void boss
+      const before = await snapshot()
+      const found = await checkLinks(payload)
+      expect(await snapshot()).toEqual(before)
+      const of = (link: Id) => found.find((f) => String(f.link) === String(link))?.problems ?? []
+      expect(of(over)).toEqual(['overFull'])
+      expect(of(noApprover)).toEqual(['noApprover'])
+      expect(of(self)).toEqual(['selfApproved'])
+      expect(of(token)).toEqual(['liveToken'])
+      expect(of(alone)).toEqual(['alone'])
+      expect(of(missing)).toEqual(['missingAccount'])
+      expect(good.ok && of(good.link)).toEqual([])
+      expect(JSON.stringify(found)).not.toMatch(/@|Made-up/)
+      // Also callable with a request.
+      expect((await checkLinks(await reqAs(null))).length).toBe(found.length)
+    })
+  })
+})

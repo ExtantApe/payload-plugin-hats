@@ -29,16 +29,16 @@ async function actor(req: PayloadRequest) {
   return { opts, user: user!, full: full!, state: state!, person: state!.via ?? String(user!.id) }
 }
 
-const loadUser = async (req: PayloadRequest, id: string) =>
+export const loadUser = async (req: PayloadRequest, id: string) =>
   (await req.payload.findByID({ collection: hatsOptions(req.payload).users as never, id, depth: 0, overrideAccess: true, showHiddenFields: true, disableErrors: true, req })) as HatsUser | null
 
-const labelOf = (u: HatsUser) => String(u.email ?? u.id)
+export const labelOf = (u: HatsUser) => String(u.email ?? u.id)
 
-async function members(req: PayloadRequest, link: string) {
+export async function members(req: PayloadRequest, link: string) {
   const { docs } = await req.payload.find({ collection: MEMBERS as never, where: { link: { equals: link } }, limit: 0, depth: 0, overrideAccess: true, pagination: false, req })
   return docs as unknown as { id: string; user: unknown; status: string }[]
 }
-async function membershipOf(req: PayloadRequest, userId: string) {
+export async function membershipOf(req: PayloadRequest, userId: string) {
   const { docs } = await req.payload.find({ collection: MEMBERS as never, where: { user: { equals: userId } }, limit: 1, depth: 0, overrideAccess: true, pagination: false, req })
   const row = (docs[0] as unknown as { id: string; link: unknown; user: unknown; status: string } | undefined) ?? null
   // Only a row for exactly this account: on MongoDB the text "null" can match a row whose account was cleared.
@@ -578,7 +578,7 @@ const confirm: Endpoint = {
 }
 
 /** Whether `v` is an account id written the one way the users collection writes its ids. */
-function exactId(req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown): boolean {
+export function exactId(req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown): boolean {
   if (typeof v !== 'string' && typeof v !== 'number') return false
   const s = String(v)
   const type = (req.payload.collections as Record<string, { customIDType?: string } | undefined>)[opts.users]?.customIDType ?? req.payload.db.defaultIDType

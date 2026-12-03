@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+- **Security release: no. Host action: none, unless it wants to link accounts from its own code.** The endpoints, the emails and the admin form work as in 0.6.2, with one change to how the admin form's `link-approved` event is called (below).
+- **New `linkAccounts(req, { account, with, approve? })`.** Links two accounts from a site's own server code, with no emails and no age check: the site checks who the people are and tells them itself. Rows come out confirmed with no token, and with `approve: true` and a signed-in approver outside the set, approved. It joins `req`'s transaction. Without one it writes in order and undoes its rows when a later write fails, as the email confirmation does. Open invitations for either account are released.
+- **New `approveLink(req, { account })`.** Approves a confirmed account for the approver signed in on `req`, never an approver id passed in. The approver check comes before anything about the row.
+- Both return `{ ok: true, link, rows, already }` or `{ ok: false, status, reason, message }` and don't throw for a refusal. The reasons are `linkingOff`, `blocked`, `notAccount`, `sameAccount`, `otherSet`, `setFull`, `notApprover`, `ownSet`, `notConfirmed` and `failed`. A repeat answers `already: true` and writes nothing. Their events carry ids only and `source: 'server'`.
+- **New `checkLinks(payload)`.** Read-only. Lists sets that break the plugin's rules (`overFull`, `alone`, `noApprover`, `selfApproved`, `liveToken`, `missingAccount`, `missingSet`) by id, for a host that wrote link rows by hand.
+- **One approval rule.** The admin form's approval check moved into a shared function that `approveLink` also calls, so the two can't drift. The admin form's refusals and statuses are unchanged.
+- **The admin form's `link-approved` goes through the bounded path.** A handler that throws or takes more than 2 seconds no longer fails the approval, and on MongoDB with transactions no longer undoes it. The failure is logged by error name only. A host that relied on a throwing handler to stop an approval needs to refuse it in `canApproveLinks` instead.
+- No move function: a site unlinks, then links, in one transaction.
+
+Tested: 70 new tests (308 in all), and `tsc`, the build and the leak check pass. On MongoDB with and without transactions, with made-up accounts: every refusal reason with nothing written and no event, non-exact ids (an ObjectId in capitals included), answers from `canApproveLinks` and `blocked` that aren't exactly what's needed, an approver in the set or signed in through it, extra input keys, repeats, events by exact keys, a throwing or hanging handler, injected database failures at each write with every row undone, a host transaction rolled back after the call, two calls racing one account into two sets, four calls racing to fill one set, an account deleted mid-call, and `checkLinks` on hand-written sets. Not tested: Postgres or SQLite for the new functions, whether the after-write recount catches every concurrent fill when the host holds its own MongoDB transaction across many calls, an undo that fails inside a host transaction that was already aborted, and a host's real write paths.
+
 ## 0.6.2 (2026-12-03)
 
 - **Security release: small. Host action: none.** The switch-back note shown after a hat change no longer appears to a different account that signs in on the same tab within 60 seconds. No setting changes; a page with `Hat Switcher` makes one more `GET /hats` on the load after a switch.

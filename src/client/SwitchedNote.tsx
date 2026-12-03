@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { defaultText, hatsApi, type HatsText } from './api.js'
-import { dropNote, saveNote, session, takeNote, type SwitchedNote } from './model.js'
+import { dropNote, noteWaiting, saveNote, session, takeNote, type SwitchedNote } from './model.js'
 import { css } from './styles.js'
 
 export type HatsSwitchedNoteProps = {
@@ -50,31 +50,44 @@ export function HatsSwitchedNote({ apiRoute = '/api', text, onSwitched, noteMs =
   const [held, setHeld] = useState(false)
   const banner = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    // Read without removing: it's removed only once shown, so a page that mounts twice (Strict Mode) or is replaced
-    // before the note appears still shows it.
-    const found = takeNote(session(), Date.now(), true)
-    if (!found) return
-    // Shown a moment after the empty status region exists, so screen readers announce it.
-    const shown = setTimeout(() => {
-      dropNote(session())
-      setNote(found)
-    }, 150)
-    // The page heading; on a page without an h1, the main region or the first content heading (Payload's dashboard).
-    // Tried a few times, since the admin draws its heading after hydrating.
+    // Nothing stored, or a note already shown: no need to ask who is signed in.
+    if (!noteWaiting(session())) return
+    let gone = false
+    let shown: ReturnType<typeof setTimeout> | undefined
     let tries = 0
     let heading: ReturnType<typeof setTimeout> | undefined
-    const toHeading = () => {
-      const h = findHeading()
-      if (!h) {
-        if (++tries < 6) heading = setTimeout(toHeading, 300)
-        return
-      }
-      focusQuietly(h)
-    }
-    // A note with a way back keeps focus where it is: it stays until dismissed, and moving focus would cut off
-    // the announcement and take a keyboard user away from the quickest undo.
-    if (!found.back) heading = setTimeout(toHeading, 300)
-    return () => (clearTimeout(shown), clearTimeout(heading))
+    // The note belongs to one account wearing one hat. The site says who is signed in now; a note for anyone else,
+    // or read while signed out or while the site can't be reached, is removed and never shown.
+    void hatsApi(apiRoute)
+      .menu()
+      .then((menu) => {
+        if (gone) return
+        const reader = menu && menu.signedIn === true ? { user: menu.account.id, hat: menu.hat } : null
+        // Read without removing: it's removed only once shown, so a page that mounts twice (Strict Mode) or is replaced
+        // before the note appears still shows it.
+        const found = takeNote(session(), reader, Date.now(), true)
+        if (!found) return
+        // Shown a moment after the empty status region exists, so screen readers announce it.
+        shown = setTimeout(() => {
+          dropNote(session())
+          setNote(found)
+        }, 150)
+        // The page heading; on a page without an h1, the main region or the first content heading (Payload's dashboard).
+        // Tried a few times, since the admin draws its heading after hydrating.
+        const toHeading = () => {
+          const h = findHeading()
+          if (!h) {
+            if (++tries < 6) heading = setTimeout(toHeading, 300)
+            return
+          }
+          focusQuietly(h)
+        }
+        // A note with a way back keeps focus where it is: it stays until dismissed, and moving focus would cut off
+        // the announcement and take a keyboard user away from the quickest undo.
+        if (!found.back) heading = setTimeout(toHeading, 300)
+      })
+    return () => ((gone = true), clearTimeout(shown), clearTimeout(heading))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
@@ -113,7 +126,7 @@ export function HatsSwitchedNote({ apiRoute = '/api', text, onSwitched, noteMs =
     setNoteError(t.switching)
     const res = await hatsApi(apiRoute, t).switchTo({ hat: note.back.id })
     if (!res.ok) return setNoteError(res.message || t.failed)
-    saveNote(session(), { hat: note.back.label, back: null })
+    saveNote(session(), { user: note.user, hatId: note.back.id, hat: note.back.label, back: null })
     if (onSwitched) onSwitched()
     else window.location.reload()
   }

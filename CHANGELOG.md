@@ -4,7 +4,11 @@
 
 - The note kept across a switch is read more carefully. A good note is still returned when the browser refuses to remove it (storage blocked). Stored JSON that isn't a note (`null`, a number, a list, an object without a hat) is removed on purpose instead of by way of an error, so a bad note never stays behind.
 
-Tested: 2 new tests (227 in all) under node, with made-up notes and a fake in-memory storage that throws. Not tested: a real browser with storage blocked.
+- **The note after a switch belongs to the account that switched.** The note now stores the id of the account acted as after the switch and the id of the hat put on. The next page asks `GET /hats` who is signed in, only when a note is waiting, and shows the note only to that account wearing that hat. A different account that signs in on the same tab inside the note's 60 seconds no longer sees the first person's hat name and Switch back label; the note is removed. It is also removed unshown when nobody is signed in, when the hat worn differs, and when the site can't be reached. A page with `HatSwitcher` makes one more `GET /hats` on the load after a switch.
+  - **A note saved by an older build is dropped.** It names no account, so a switch made on a page loaded before the upgrade, with the reload landing on the new build, shows no note that one time. The switch itself is unaffected.
+- **The note shows once when the browser refuses to remove it.** When removal throws, or leaves the note in place, the plugin writes a shown marker over it and remembers it for the page, so later page loads don't show it again. Before, it came back on every load for 60 seconds. If the browser refuses that write too, only the page that showed the note remembers it: each new page load inside the 60 seconds shows it once more, to the same account in the same hat only.
+
+Tested: 11 new tests (238 in all). Under node, with made-up notes and fake in-memory storage that throws on removal, on removal and writing, or ignores removal: another account, another hat, no reader, a note with no account or hat, a numeric id, and what is left in storage each time. In jsdom, the rendered note with a stubbed `GET /hats`: another account, signed out, another hat, a failed answer, and no request when no note is waiting. Not tested: a real browser with storage blocked, and two real accounts signing in on one tab.
 
 ## 0.6.1 (2026-12-02)
 

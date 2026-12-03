@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-12-03: the switch note belongs to one account and shows once
+
+- New promises: the note is shown only to the account that switched, wearing the hat it put on; a note for another account or hat, a note with no account or hat (one saved by an older build included), and a note read while signed out or while the site can't say who is signed in are removed unshown; a note the browser refuses to remove shows once, by a shown marker written over it and the page's own record; with removal and writing both refused, it shows once per page load until it is 60 seconds old, and never to another account.
+- Covered: `test/switcher.test.tsx > the note after a switch` (14 tests, 8 of them new, under node with fake in-memory storage): four mismatched readers with and without `keep`, no reader, seven notes missing an account or hat, a numeric id, removal that throws, removal that does nothing, `keep` then drop with removal failing, and removal plus writing refused across two page loads and past 60 seconds. Each checks the result and what is left in storage. `test/a11y.test.tsx > the note belongs to the account that switched` (3 new tests, jsdom, stubbed `GET /hats`): another account, signed out, another hat and a 500 answer show nothing and leave storage empty; no request is made when no note is waiting. The existing dismiss, focus and scroll padding tests now run with a matching reader. 238 in the suite.
+- Gaps skipped: a real browser with storage blocked (the fakes cover the same calls); two real accounts on one tab against a running site (the reader comes from the same `GET /hats` the server tests cover); a second tab switching hats inside the 60 seconds (the hat check drops the note, covered by the mismatched-hat case).
+
 ## 2026-12-02: the switch note survives blocked storage
 
 - New promises: a good note is still returned when the browser refuses to remove it; stored JSON that isn't a note (`null`, a number, a string, a list, `true`, an object without a hat or time) is removed on purpose, so a bad note never stays behind

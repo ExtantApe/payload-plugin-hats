@@ -3,6 +3,7 @@ import type { PayloadRequest, CollectionAfterChangeHook, CollectionAfterDeleteHo
 import { hatCollections } from './collections.js'
 import { hatEndpoints, runSwitch, type SwitchInput, type SwitchResult } from './endpoints.js'
 import { revokeSessions, wrapStrategies } from './sessions.js'
+import { REMEMBER_PER } from './stepup.js'
 import { asPlugin, changeWhere, newToken, ownHook, relId, removeWhere, serial, unmarkForeignHooks } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsOptions, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
@@ -44,6 +45,7 @@ export const hats =
     }
     if (opts.maxLinked < 2) throw new Error('hats: maxLinked must be at least 2.')
     if (typeof opts.linkAnswerMs !== 'number' || !Number.isFinite(opts.linkAnswerMs) || opts.linkAnswerMs < 0 || opts.linkAnswerMs > 2_147_483_647) throw new Error('hats: linkAnswerMs must be a number of milliseconds, from 0 to 2147483647.')
+    if (opts.stepUp && opts.stepUp.rememberPer !== undefined && !REMEMBER_PER.includes(opts.stepUp.rememberPer)) throw new Error("hats: stepUp.rememberPer must be 'account', 'set' or 'hat'.")
     const users = (config.collections ?? []).find((c) => c.slug === opts.users)
     if (!users?.auth) throw new Error(`hats: no auth collection "${opts.users}".`)
     if (typeof users.auth === 'object' && users.auth.useSessions === false) throw new Error('hats: needs Payload sessions; remove auth.useSessions: false.')

@@ -58,10 +58,12 @@ export type HatsOptions = {
     /** How long a good code is remembered, in minutes. Default 180 (three hours). */
     rememberMinutes?: number
     /**
-     * What a good code is remembered for. `'account'` (default): the account it was given for. `'set'`: every account
-     * in the same linked set, so one two-step per person; an account in no set is still remembered on its own.
+     * What a good code is remembered for. `'account'` (default): the account it was given for, whichever hat. `'set'`:
+     * every account in the same linked set, so one two-step per person; an account in no set is still remembered on
+     * its own. `'hat'`: that account and that hat only, so another hat on the same account asks again, and so does
+     * the same hat id on another account, linked or not. Any other value refuses to start.
      */
-    rememberPer?: 'account' | 'set'
+    rememberPer?: 'account' | 'set' | 'hat'
   }
   /**
    * Decides whether a switch needs a code, in place of the hat's `sensitive` flag. Called with the account and hat

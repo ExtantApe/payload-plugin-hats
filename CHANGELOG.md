@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **This is not a security release. A host needs to do nothing unless it wants the new value.** Without `stepUp.rememberPer: 'hat'`, a code is remembered exactly as in 0.6.1.
+- **New `stepUp.rememberPer: 'hat'`.** A good code is remembered for that account and that hat only, for `rememberMinutes` (default 180). Another hat on the same account asks again when `sensitive` or `stepUpWhen` says the switch needs a code, and so does the same hat id on another account, linked or not. `GET /hats` reports `needsCode` per hat the same way. `'account'` stays the default and `'set'` is unchanged.
+  - **The three values don't combine.** There is no per-set-and-hat value: `'hat'` always counts the account and never widens to the linked set.
+  - **Fails closed.** A code remembered under `'account'` or `'set'`, including one stored by an earlier version, covers no hat under `'hat'`, so switching a running site to `'hat'` asks each person once more per hat. A read with no hat id is treated as no code given.
+  - **`rememberPer` is checked at startup.** Any value other than `'account'`, `'set'` or `'hat'` refuses to start. Earlier versions treated an unknown value as `'account'`, so a host with a misspelled value now gets an error at startup. If the value is changed to an unknown one on the running options object, nothing is remembered and every switch that needs a code asks for one.
+  - Tested: on in-memory MongoDB through `switchSession`, `POST /hats/switch` and `GET /hats`, with made-up accounts and a fake second factor: one hat's code not covering another hat or a linked account's same hat, expiry at the default and a custom `rememberMinutes`, entries stored under the other two values, `'account'` and `'set'` behaving as before, and the startup check. Not tested: SQL adapters for the new value, the switch's code screen in a browser with `'hat'`, and a real authenticator.
+
 ## 0.6.1 (2026-12-02)
 
 - **Security release: no. Host action: none.** Every hook that isn't the plugin's is still wrapped to run with the marks off, and no safety rule changes. Each wrapper now carries `Symbol.for('extantape.hook.original')`, pointing at the hook it wraps (the root original, if it was wrapped twice), so another plugin that finds its own hooks by identity, such as Playlists, can still recognize them behind the wrapper.

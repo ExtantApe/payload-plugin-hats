@@ -123,57 +123,93 @@ export function focusAfter(action: 'cancel-code' | 'close' | 'open-code', ids: {
  */
 export const cleanCode = (raw: string, otherWay = false) => raw.replace(otherWay ? /\s+/g : /[\s-]+/g, '')
 
-/** The note kept across the reload after a switch, read once by the next page. */
-export type SwitchedNote = { hat: string; back: { id: string; label: string } | null; at: number }
+/**
+ * The note kept across the reload after a switch, read once by the next page. `user` is the account acted as after
+ * the switch and `hatId` the hat put on, so the next page shows the note only to that account wearing that hat.
+ */
+export type SwitchedNote = { hat: string; back: { id: string; label: string } | null; at: number; user: string; hatId: string }
+/** Who the page is signed in as when it reads the note: the account's id and the id of the hat worn. */
+export type NoteReader = { user: string | number; hat: string | null }
 export const NOTE_KEY = 'hats:switched'
 /** A note older than this is stale (a switch that never reloaded, or a tab left for later) and is dropped. */
 export const NOTE_MAX_AGE_MS = 60_000
+/** Written over a shown note that storage refuses to remove, so later pages know it was shown. */
+export const NOTE_SHOWN = 'shown'
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
-export function saveNote(store: Store | undefined, note: Omit<SwitchedNote, 'at'>, now = Date.now()) {
+/** The shown note each storage refused to remove, for this page's lifetime. It holds when the marker can't be written either. */
+const shownHere = new WeakMap<object, string>()
+
+const read = (store: Store | undefined): string | null => {
   try {
-    store?.setItem(NOTE_KEY, JSON.stringify({ ...note, at: now }))
+    return store?.getItem(NOTE_KEY) ?? null
+  } catch {
+    // Storage blocked: there is no note to read.
+    return null
+  }
+}
+
+export function saveNote(store: Store | undefined, note: Omit<SwitchedNote, 'at' | 'user'> & { user: string | number }, now = Date.now()) {
+  try {
+    store?.setItem(NOTE_KEY, JSON.stringify({ ...note, user: String(note.user), at: now }))
   } catch {
     // Storage full or blocked: the switch still happened, there's just no note.
   }
 }
 
+/** Whether something that could be a note is stored and hasn't been shown. Lets a page ask who is signed in only when there is a note to show. */
+export function noteWaiting(store: Store | undefined): boolean {
+  const raw = read(store)
+  return Boolean(raw) && raw !== NOTE_SHOWN && !(store && shownHere.get(store) === raw)
+}
+
 /**
- * Reads the note. By default it's removed, so it shows once; `keep` leaves it for whoever shows it to remove
- * (a page that mounts twice, or is replaced before the note appears, must not lose it). Anything malformed or stale
- * is dropped.
+ * Reads the note for `reader`, the account signed in now and the hat it wears. By default it's removed, so it shows
+ * once; `keep` leaves it for whoever shows it to remove (a page that mounts twice, or is replaced before the note
+ * appears, must not lose it). A note is dropped when it is malformed or stale, when it was already shown, when it
+ * names no account or hat, when it belongs to another account or another hat, or when the reader isn't known.
  */
-export function takeNote(store: Store | undefined, now = Date.now(), keep = false): SwitchedNote | null {
-  let raw: string | null | undefined
-  try {
-    raw = store?.getItem(NOTE_KEY)
-  } catch {
-    // Storage blocked: there is no note to read.
-    return null
-  }
+export function takeNote(store: Store | undefined, reader: NoteReader | null | undefined, now = Date.now(), keep = false): SwitchedNote | null {
+  const raw = read(store)
   if (!raw) return null
   let n: Partial<SwitchedNote> | null = null
   try {
     const parsed: unknown = JSON.parse(raw)
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) n = parsed as Partial<SwitchedNote>
   } catch {
-    // Not JSON: dropped below.
+    // Not JSON (the shown marker included): dropped below.
   }
-  const ok = n !== null && typeof n.hat === 'string' && typeof n.at === 'number' && Number.isFinite(n.at) && now - n.at <= NOTE_MAX_AGE_MS && n.at <= now + 5_000
-  // A bad note is always removed. A good one is removed unless `keep`; if removing fails it is still returned.
+  const fresh = n !== null && typeof n.hat === 'string' && typeof n.at === 'number' && Number.isFinite(n.at) && now - n.at <= NOTE_MAX_AGE_MS && n.at <= now + 5_000
+  const theirs = n !== null && Boolean(reader) && typeof n.user === 'string' && n.user !== '' && n.user === String(reader!.user) && typeof n.hatId === 'string' && n.hatId === reader!.hat
+  const ok = fresh && theirs && !(store && shownHere.get(store) === raw)
+  // A bad note is always removed. A good one is removed unless `keep`; if removing fails it is still returned, once.
   if (!ok || !keep) dropNote(store)
   if (!ok || n === null) return null
   const back = n.back && typeof n.back === 'object' && typeof n.back.id === 'string' && typeof n.back.label === 'string' ? { id: n.back.id, label: n.back.label } : null
-  return { hat: n.hat as string, back, at: n.at as number }
+  return { hat: n.hat as string, back, at: n.at as number, user: n.user as string, hatId: n.hatId as string }
 }
 
-/** Removes the note once it has been shown. */
+/**
+ * Removes the note once it has been shown, or because it is bad. When storage refuses (removal throws, or the note
+ * is still there after), the note is remembered for this page and the shown marker is written over it, so it doesn't
+ * show again. If that write is refused too, only this page remembers: a later page load inside the note's 60 seconds
+ * shows it again.
+ */
 export function dropNote(store: Store | undefined) {
+  if (!store) return
+  const raw = read(store)
   try {
-    store?.removeItem(NOTE_KEY)
+    store.removeItem(NOTE_KEY)
+    if (read(store) === null) return
   } catch {
-    // Storage blocked: nothing was kept anyway.
+    // Storage blocked: handled below.
+  }
+  if (raw && raw !== NOTE_SHOWN) shownHere.set(store, raw)
+  try {
+    store.setItem(NOTE_KEY, NOTE_SHOWN)
+  } catch {
+    // Storage refuses writes too: the page's own record is all there is.
   }
 }
 

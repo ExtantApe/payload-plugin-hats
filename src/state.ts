@@ -123,11 +123,13 @@ export function unmarkForeignHooks(payload: Payload) {
  */
 type ByWhere = { collection: unknown; where: Where; [key: string]: unknown }
 export async function removeWhere(payload: Payload, args: ByWhere) {
+  stillInTransaction(args.req as PayloadRequest | undefined)
   const result = (await renamed(payload.delete(args as never))) as unknown as { docs: unknown[]; errors?: unknown[] }
   if (result.errors?.length) throw bulkError(result.errors, `Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be removed.`)
   return result
 }
 export async function changeWhere(payload: Payload, args: ByWhere & { data: unknown }) {
+  stillInTransaction(args.req as PayloadRequest | undefined)
   const result = (await renamed(payload.update(args as never))) as unknown as { docs: unknown[]; errors?: unknown[] }
   if (result.errors?.length) throw bulkError(result.errors, `Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be changed.`)
   return result
@@ -153,22 +155,114 @@ async function renamed<T>(write: Promise<T>): Promise<T> {
 }
 
 /**
- * Events the plugin holds back until the change they describe has been made. `holdEvents` collects every `tell` for
- * the request made inside `fn` (its hooks included) and sends them once `fn` has finished; if `fn` throws, they are
- * dropped, so a delete that's undone (it lost a collision with another change, say) never reports a leaving or a
- * revoked session that didn't happen. Nested holds join the outermost one. Each call chain gets its own, so a bulk
- * delete's documents, run side by side, can't send each other's events early.
+ * Events the plugin holds back until the change they describe is for real. `holdEvents` collects every `tell` for the
+ * request made inside `fn` (its hooks included). Nested holds join the outermost one in the same call chain.
+ *
+ * - Without a transaction, every write is final as it's made, so the events go out when `fn` ends, also when it
+ *   throws partway (the changes before the throw stay).
+ * - With a transaction, they wait for that transaction: sent once the database has committed it, dropped if it's
+ *   rolled back or its commit fails. So a delete undone by a collision, by a sibling document of the same bulk delete
+ *   failing (they share one transaction), or by a site hook that throws after the plugin's never reports anything.
+ *   If `fn` throws, they're dropped at once (Payload rolls the transaction back).
  */
-type Held = ReadonlyMap<object, HatsEvent[]>
-const holds = new AsyncLocalStorage<Held>()
+type Hold = { queue: HatsEvent[]; tx?: string | number }
+const holds = new AsyncLocalStorage<ReadonlyMap<object, Hold>>()
+type Pending = { req: PayloadRequest; event: HatsEvent }
+/** Events waiting for their transaction to commit, by transaction id. */
+const afterCommit = new Map<string | number, Pending[]>()
+/** Transactions rolled back lately, and the last transaction a hold saw on each request. */
+const ended = new Set<string | number>()
+const lastTx = new WeakMap<object, string | number>()
+// Payload leaves a promise in `transactionID` while one starts (and for good on a database without transactions). It
+// may come from another realm, so it's recognized by its `then`, and only a string or number counts as a transaction.
+const thenable = (t: unknown): t is PromiseLike<unknown> => typeof (t as { then?: unknown } | null)?.then === 'function'
+const liveTx = (req: PayloadRequest) => {
+  const t = req.transactionID as unknown
+  return (typeof t === 'string' && t !== '') || typeof t === 'number' ? t : undefined
+}
+
+/**
+ * What the caller sees when the transaction a change ran in ended under it (another document of the same bulk delete
+ * failed, say). The plugin stops there, so nothing of its clean-up is written outside the transaction.
+ */
+export const ENDED = "Hats: the transaction this change ran in ended (another change in it failed), so the plugin's clean-up stopped there. Try again."
+
+/** Throws ENDED when the hold this request is in started inside a transaction that has since ended. */
+export function stillInTransaction(req: PayloadRequest | undefined) {
+  const hold = req ? holds.getStore()?.get(req) : undefined
+  if (req && hold?.tx !== undefined && liveTx(req) !== hold.tx) throw new Error(ENDED)
+}
+
 export async function holdEvents<T>(req: PayloadRequest, fn: () => Promise<T>): Promise<T> {
   if (holds.getStore()?.has(req)) return await fn()
-  const queue: HatsEvent[] = []
+  const raw = req.transactionID as unknown
+  if (thenable(raw)) await Promise.resolve(raw).catch(() => undefined)
+  const tx = liveTx(req)
+  if (tx !== undefined) lastTx.set(req, tx)
+  else {
+    // The request's transaction was rolled back before this hook started (a sibling document failed first): its
+    // clean-up would write outside any transaction, so it doesn't start.
+    const was = lastTx.get(req)
+    if (was !== undefined && ended.has(was)) throw new Error(ENDED)
+  }
+  const hold: Hold = { queue: [], tx }
   const now = new Map(holds.getStore() ?? [])
-  now.set(req, queue)
-  const result = await holds.run(now, fn)
-  for (const event of queue.splice(0)) await tell(req.payload, req, event)
+  now.set(req, hold)
+  let result: T
+  try {
+    result = await holds.run(now, fn)
+  } catch (error) {
+    if (hold.tx === undefined) await sendAll(req, hold.queue)
+    throw error
+  }
+  if (hold.tx === undefined) await sendAll(req, hold.queue)
+  else if (liveTx(req) === hold.tx) {
+    const list = afterCommit.get(hold.tx) ?? []
+    for (const event of hold.queue) list.push({ req, event })
+    if (list.length) afterCommit.set(hold.tx, list)
+  }
   return result
+}
+async function sendAll(req: PayloadRequest, queue: HatsEvent[]) {
+  for (const event of queue.splice(0)) await send(req.payload, req, event)
+}
+
+/**
+ * Wraps the database adapter's commit and rollback so held events follow their transaction. Payload commits and rolls
+ * back through these two methods for every operation that opens a transaction; a host transaction goes through them
+ * too when the host ends it.
+ */
+const WATCHED = Symbol.for('extantape.hats.transactions')
+type TxFn = (this: unknown, id?: unknown) => Promise<void>
+export function watchTransactions(payload: Payload) {
+  const db = payload.db as unknown as Record<string | symbol, unknown>
+  if (db[WATCHED]) return
+  db[WATCHED] = true
+  const commit = db.commitTransaction as TxFn | undefined
+  const rollback = db.rollbackTransaction as TxFn | undefined
+  const keyOf = async (id: unknown) => {
+    const k = thenable(id) ? await Promise.resolve(id).catch(() => undefined) : id
+    return k == null || k === '' ? undefined : (k as string | number)
+  }
+  if (typeof commit === 'function')
+    db.commitTransaction = async function (this: unknown, id?: unknown) {
+      const key = await keyOf(id)
+      const pending = key === undefined ? undefined : afterCommit.get(key)
+      if (key !== undefined) afterCommit.delete(key)
+      await commit.call(this, id)
+      for (const p of pending ?? []) await send(payload, p.req, p.event)
+    }
+  if (typeof rollback === 'function')
+    db.rollbackTransaction = async function (this: unknown, id?: unknown) {
+      const key = await keyOf(id)
+      if (key !== undefined) {
+        afterCommit.delete(key)
+        ended.add(key)
+        // Only the latest few matter (a bulk operation's siblings check right after); the oldest go first.
+        if (ended.size > 1000) ended.delete(ended.values().next().value!)
+      }
+      await rollback.call(this, id)
+    }
 }
 
 /**
@@ -230,13 +324,17 @@ export function safeName(error: unknown): string {
  * `TELL_MS` is left to finish unwaited, so a handler can never block or undo what already happened.
  */
 export async function tell(payload: Payload, req: PayloadRequest | undefined, event: HatsEvent) {
-  const onEvent = hatsOptions(payload).onEvent
-  if (!onEvent) return
-  const queue = req ? holds.getStore()?.get(req) : undefined
-  if (queue) {
-    queue.push(event)
+  if (!hatsOptions(payload).onEvent) return
+  const hold = req ? holds.getStore()?.get(req) : undefined
+  if (hold) {
+    hold.queue.push(event)
     return
   }
+  await send(payload, req, event)
+}
+async function send(payload: Payload, req: PayloadRequest | undefined, event: HatsEvent) {
+  const onEvent = hatsOptions(payload).onEvent
+  if (!onEvent) return
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>((resolve) => {
     timer = setTimeout(() => resolve('late'), TELL_MS)

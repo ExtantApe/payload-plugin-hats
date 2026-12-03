@@ -1,10 +1,10 @@
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
-import { buildConfig, createLocalReq, getPayload, type Payload, type PayloadRequest } from 'payload'
+import { buildConfig, createLocalReq, getPayload, type Payload, type PayloadRequest, type Where } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { approveLink, checkLinks, hats, linkAccounts, LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsEvent, type LinkResult } from '../src/index.js'
-import { asPlugin, attachState, COLLIDED, hashToken, newToken, TELL_MS } from '../src/state.js'
+import { asPlugin, attachState, COLLIDED, hashToken, idOf, newToken, TELL_MS } from '../src/state.js'
 import type { ResolvedHatsOptions } from '../src/types.js'
 
 /**
@@ -53,6 +53,7 @@ describe.each(MODES)('server linking on %s', (mode) => {
   /** A failure injected once at `target`; with `before` set, that runs first instead of the failure. */
   const inj = { target: '', armed: false, fired: false, skip: 0, before: undefined as undefined | ((args: { collection?: string; data?: Record<string, unknown> }) => Promise<void>) }
   const logs: string[] = []
+  const site = { refuseDelete: false }
 
   beforeAll(async () => {
     const config = await buildConfig({
@@ -69,6 +70,14 @@ describe.each(MODES)('server linking on %s', (mode) => {
             { name: 'name', type: 'text' },
             { name: 'birthDate', type: 'date' }, // as an age check might store it; the plugin never reads it
           ],
+          // A site's own hook, after the plugin's, that can refuse a delete.
+          hooks: {
+            afterDelete: [
+              () => {
+                if (site.refuseDelete) throw new Error('site hook refused')
+              },
+            ],
+          },
         },
       ],
       plugins: [
@@ -118,6 +127,7 @@ describe.each(MODES)('server linking on %s', (mode) => {
     delete answers.approve
     delete answers.blocked
     delete answers.event
+    site.refuseDelete = false
     Object.assign(inj, { target: '', armed: false, fired: false, skip: 0, before: undefined })
   })
 
@@ -734,6 +744,138 @@ describe.each(MODES)('server linking on %s', (mode) => {
       }
       expect(seenAtSetDelete).toEqual([])
       expect(events.some((e) => e.type === 'unlinked')).toBe(true)
+    })
+
+    const later = () => new Date(Date.now() + 3600_000).toISOString()
+    const sessionFor = async (user: User, via: User, link: Id) => {
+      const sid = `s-${newToken()}`
+      await payload.create({ collection: SESSIONS as never, data: { sid, user: String(user.id), via: String(via.id), link: String(link), hat: 'member', expiresAt: later() } as never, overrideAccess: true })
+      return sid
+    }
+    const revoked = async (sid: string) => Boolean(((await payload.find({ collection: SESSIONS as never, where: { sid: { equals: sid } }, overrideAccess: true })).docs[0] as unknown as { revokedAt?: string })?.revokedAt)
+    const userThere = async (u: User) => (await payload.count({ collection: 'users', where: { id: { equals: u.id } } })).totalDocs
+    const leaving = () => events.filter((e) => e.type === 'unlinked' || e.type === 'sessions-revoked')
+
+    // A bulk delete runs its documents side by side in one transaction. Here b's dissolve is held until an approver's
+    // join has written b's set, so b loses; y (in a set of three, no dissolve) has finished by then. With
+    // transactions the whole delete is undone, so neither may report anything, and y's clean-up must not have been
+    // written outside the transaction.
+    for (const collection of [MEMBERS, 'users'] as const)
+      it(`a bulk delete (${collection}) where one document loses to a join: no events for the others, nothing of theirs left changed`, async () => {
+        const boss = await approver(), a = await make(), b = await make(), c = await make(), x = await make(), y = await make(), z = await make()
+        const ab = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+        const xy = await linkAccounts(await reqAs(null), { account: x.id, with: y.id })
+        if (!ab.ok || !xy.ok) throw new Error('setup')
+        await linkAccounts(await reqAs(null), { account: z.id, with: x.id })
+        const sb = await sessionFor(a, b, ab.link), sy = await sessionFor(x, y, xy.link)
+        const db = payload.db as unknown as Record<string, (args: { collection?: string }) => Promise<unknown>>
+        const saved = { deleteOne: db.deleteOne!, deleteMany: db.deleteMany! }
+        let reached!: () => void
+        let release!: () => void
+        const atPoint = new Promise<void>((r) => (reached = r))
+        const go = new Promise<void>((r) => (release = r))
+        let seen = 0
+        for (const m of ['deleteOne', 'deleteMany'] as const)
+          db[m] = async (args) => {
+            if (args?.collection === LINKS && ++seen === 1) {
+              reached()
+              await go
+            }
+            return await saved[m](args)
+          }
+        const where: Where = collection === 'users' ? { id: { in: [b.id, y.id] } } : { user: { in: [b.id, y.id] } }
+        let held: HatsEvent[] = []
+        let out: { docs?: unknown[]; errors?: unknown[] } | string
+        try {
+          events.length = 0
+          const del = payload.delete({ collection: collection as never, where, overrideAccess: true }).then(
+            (r) => r as unknown as { docs?: unknown[]; errors?: unknown[] },
+            (e: Error) => e.message,
+          )
+          await atPoint
+          await new Promise((r) => setTimeout(r, 150))
+          held = leaving()
+          const r = await linkAccounts(await reqAs(boss), { account: c.id, with: a.id, approve: true })
+          if (mode === 'mongo') expect(r.ok).toBe(true)
+          release()
+          out = await del
+        } finally {
+          release()
+          Object.assign(db, saved)
+        }
+        if (mode === 'mongo') {
+          // y had finished before b lost, and still nothing went out for it.
+          expect(held).toEqual([])
+          expect(leaving()).toEqual([])
+          expect(typeof out === 'string' || Boolean(out.errors?.length)).toBe(true)
+          expect([await revoked(sb), await revoked(sy)]).toEqual([false, false])
+          expect([(await rowOf(b))?.status, (await rowOf(y))?.status]).toEqual(['confirmed', 'confirmed'])
+          if (collection === 'users') expect([await userThere(b), await userThere(y)]).toEqual([1, 1])
+        } else {
+          // Without a transaction y's clean-up stands, so it's reported (as soon as y's hook ends).
+          expect(leaving().length).toBeGreaterThan(0)
+          expect(await revoked(sy)).toBe(true)
+        }
+      })
+
+    it('a site hook that refuses an account deletion after the plugin’s: with transactions, no event and nothing changed', async () => {
+      const a = await make(), b = await make()
+      const ab = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      if (!ab.ok) throw new Error('setup')
+      const sid = await sessionFor(a, b, ab.link)
+      site.refuseDelete = true
+      events.length = 0
+      const out = await payload.delete({ collection: 'users', id: b.id, overrideAccess: true }).then(() => 'deleted', (e: Error) => e.message)
+      site.refuseDelete = false
+      expect(out).toBe('site hook refused')
+      if (mode === 'mongo') {
+        expect(leaving()).toEqual([])
+        expect([await userThere(b), await revoked(sid), (await rowOf(b))?.status]).toEqual([1, false, 'confirmed'])
+      } else {
+        // Without a transaction the plugin's clean-up stands, and its events say so.
+        expect(leaving().map((e) => e.type)).toEqual(['sessions-revoked'])
+        expect(await revoked(sid)).toBe(true)
+      }
+    })
+
+    it('a dissolve that fails: without transactions the events for what did change still go out; with them, none', async () => {
+      const a = await make(), b = await make()
+      const ab = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      if (!ab.ok) throw new Error('setup')
+      const sid = await sessionFor(a, b, ab.link)
+      const rowB = (await rowOf(b))!
+      events.length = 0
+      const out = await failing('deleteOne', LINKS, [1], () => payload.delete({ collection: MEMBERS as never, id: rowB.id as Id, overrideAccess: true }).then(() => 'deleted', (e: Error) => e.message))
+      expect(out).not.toBe('deleted')
+      if (mode === 'mongo') {
+        expect(leaving()).toEqual([])
+        expect([await revoked(sid), (await rowOf(b))?.status]).toEqual([false, 'confirmed'])
+      } else {
+        // b's row and session are gone for real, so they're reported.
+        expect(await rowOf(b)).toBeUndefined()
+        expect(await revoked(sid)).toBe(true)
+        expect(leaving().map((e) => e.type)).toContain('unlinked')
+        expect(leaving().map((e) => e.type)).toContain('sessions-revoked')
+      }
+    })
+
+    it('deleting an account leaves sets it didn’t start untouched, one whose starter was deleted before included', async () => {
+      const a = await make(), b = await make(), c = await make(), d = await make(), e = await make(), loner = await make()
+      const ab = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      const cd = await linkAccounts(await reqAs(null), { account: c.id, with: d.id })
+      if (!ab.ok || !cd.ok) throw new Error('setup')
+      await linkAccounts(await reqAs(null), { account: e.id, with: c.id })
+      const setOf = async (id: Id) => (await payload.findByID({ collection: LINKS as never, id, depth: 0, overrideAccess: true })) as unknown as { requestedBy?: unknown; label: string; updatedAt: string }
+      // cd's starter goes first; two accounts are left, so the set stays, cleared and relabeled.
+      const starter = idOf((await setOf(cd.link)).requestedBy)
+      await payload.delete({ collection: 'users', id: [c, d, e].find((u) => String(u.id) === starter)!.id, overrideAccess: true })
+      const cleared = await setOf(cd.link)
+      expect([cleared.requestedBy ?? null, cleared.label]).toEqual([null, 'Started by a deleted account'])
+      const before = [await setOf(ab.link), cleared]
+      await new Promise((r) => setTimeout(r, 20))
+      // From then on, deleting an unrelated account writes neither set.
+      await payload.delete({ collection: 'users', id: loner.id, overrideAccess: true })
+      expect([await setOf(ab.link), await setOf(cd.link)]).toEqual(before)
     })
 
     /** Fails the listed calls (1-based) of one adapter method on one collection, for the length of `fn`. */

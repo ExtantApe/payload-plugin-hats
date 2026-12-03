@@ -1,6 +1,6 @@
 import type { AuthStrategy, Payload, PayloadRequest, Where } from 'payload'
 
-import { asPlugin, attachState, DISSOLVING, hatsOptions, idOf, relId, removeWhere, tell, withMark } from './state.js'
+import { asPlugin, attachState, DISSOLVING, hatsOptions, idOf, relId, removeWhere, stillInTransaction, tell, withMark } from './state.js'
 import { LINKS, MEMBERS, SESSIONS, type Hat, type HatsState, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 type SessionDoc = { id: string; sid: string; user: string; via?: string | null; link?: string | null; hat?: string | null; steppedUp?: Record<string, string> | null; revokedAt?: string | null; expiresAt?: string | null }
@@ -35,6 +35,7 @@ export async function revokeSessions(payload: Payload, where: Where, reason: str
   const live: Where = { and: [where, { revokedAt: { exists: false } }] }
   const { docs } = await payload.find({ collection: SESSIONS as never, where: live, limit: 0, depth: 0, overrideAccess: true, pagination: false, req })
   for (const s of docs as unknown as SessionDoc[]) {
+    stillInTransaction(req)
     await revokeSid(payload, s.user, s.sid, req)
     await tombstone(payload, s.id, req)
   }

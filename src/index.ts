@@ -3,7 +3,7 @@ import type { PayloadRequest, CollectionAfterChangeHook, CollectionAfterDeleteHo
 import { hatCollections } from './collections.js'
 import { hatEndpoints, runSwitch, type SwitchInput, type SwitchResult } from './endpoints.js'
 import { revokeSessions, wrapStrategies } from './sessions.js'
-import { asPlugin, changeWhere, holdEvents, newToken, ownHook, relId, removeWhere, serial, unmarkForeignHooks } from './state.js'
+import { asPlugin, changeWhere, holdEvents, newToken, ownHook, relId, removeWhere, serial, unmarkForeignHooks, watchTransactions } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsOptions, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 export { hatsStateOf } from './state.js'
@@ -31,6 +31,9 @@ export type { Hat, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, Step
  * factor. Every switched session is checked against its linked set on every request, and ends the moment the set,
  * the membership or the account's roles change.
  */
+/** A set's label once the account that started it is deleted (its old label names that account). */
+const DELETED_STARTER = 'Started by a deleted account'
+
 export const hats =
   (options: HatsOptions): Plugin =>
   (config: Config): Config => {
@@ -71,7 +74,8 @@ export const hats =
     // a bulk delete's documents side by side; `serial` runs this one account at a time. Any database failure in here
     // throws, so the delete fails with it: with a transaction the whole delete is undone, and without one the caller
     // still gets the error (a switched session through the deleted account is refused anyway, see `applyHat`).
-    // Its events (a leaving, revoked sessions) are sent only once all of this has finished.
+    // Its events (a leaving, revoked sessions) wait for the delete's transaction to commit, or for this to finish
+    // without one (see `holdEvents`). Once that transaction has ended under it, it stops writing and throws.
     const afterDelete: CollectionAfterDeleteHook = ownHook(async ({ id, req }) => holdEvents(req, async () => {
       const p = req.payload
       const me = relId(p, opts.users, id)
@@ -86,7 +90,10 @@ export const hats =
           // deleting an account frees nothing the asker could notice. At most one request holds the account.
           await changeWhere(p, { collection: REQUESTS as never, where: { or: [{ account: { equals: me } }, { holds: { equals: `account:${String(id)}` } }] }, data: { account: null, holds: `none:${newToken()}`, tokenHash: null } as never, overrideAccess: true, req })
           // Who started a set, added or approved an account: cleared, along with the set's label, which names them.
-          await changeWhere(p, { collection: LINKS as never, where: mineOrGone('requestedBy'), data: { requestedBy: null, label: 'Started by a deleted account' } as never, overrideAccess: true, req })
+          // Only sets this account started: on SQL its foreign key has already cleared `requestedBy`, so a cleared one
+          // still carrying a starter's name counts too. Sets cleared before keep their label and aren't written again.
+          const startedBy: Where = { or: [{ requestedBy: { equals: me } }, { and: [{ requestedBy: { exists: false } }, { label: { not_equals: DELETED_STARTER } }] }] }
+          await changeWhere(p, { collection: LINKS as never, where: startedBy, data: { requestedBy: null, label: DELETED_STARTER } as never, overrideAccess: true, req })
           for (const field of ['addedBy', 'approvedBy'])
             await changeWhere(p, { collection: MEMBERS as never, where: { and: [{ [field]: { equals: me } }, { user: { exists: true } }] }, data: { [field]: null } as never, overrideAccess: true, req })
         }),
@@ -125,6 +132,7 @@ export const hats =
       custom: { ...config.custom, hats: opts },
       onInit: async (payload) => {
         unmarkForeignHooks(payload)
+        watchTransactions(payload)
         await onInit?.(payload)
         wrapStrategies(payload, opts)
       },

@@ -103,8 +103,8 @@ export function hatCollections(opts: ResolvedHatsOptions, sql: boolean): Collect
         }),
       ],
       afterDelete: [
-        // Events wait until the set is dissolved too: a dissolve that fails undoes this delete (with a transaction),
-        // and nothing is reported.
+        // Events wait for the delete's transaction to commit, the dissolve included, so a delete that's undone
+        // reports nothing (see `holdEvents`).
         ownHook(async ({ doc, req }) =>
           holdEvents(req, async () => {
             const link = idOf(doc.link)

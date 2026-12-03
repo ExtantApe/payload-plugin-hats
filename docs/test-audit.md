@@ -14,7 +14,7 @@ Newest first.
 - Covered: `test/switcher.test.tsx > the note after a switch` (2 new tests, 227 in the suite), run under node with made-up notes and a fake in-memory storage whose removal throws. No jsdom and no real browser storage.
 - Gaps skipped: a real browser with storage blocked (the fake covers the same calls); the page-level behavior after a note is dropped, which the existing switch-note tests cover.
 
-## 2026-12-02: hook wrappers carry the original (K981)
+## 2026-12-02: hook wrappers carry the original
 
 - New promises: every foreign hook is still wrapped to run with the marks off; each wrapper carries `Symbol.for('extantape.hook.original')` pointing at the root original, also after double wrapping; own hooks are left alone; a marker that loops back, in one function or a circle, doesn't hang startup.
 - Covered: `test/unwrap.test.ts` (wrapper carries the root, wraps once, runs unmarked, own hooks untouched, loop cases). The security review also ran probes: foreign hooks already carrying the key (still wrapped and unmarked), 50 re-wraps, a 1,000,000-step chain, a throwing getter (startup fails closed). The cycle probes found the hang the new test now covers.

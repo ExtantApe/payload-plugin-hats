@@ -3,7 +3,7 @@ import type { PayloadRequest, CollectionAfterChangeHook, CollectionAfterDeleteHo
 import { hatCollections } from './collections.js'
 import { hatEndpoints, runSwitch, type SwitchInput, type SwitchResult } from './endpoints.js'
 import { revokeSessions, wrapStrategies } from './sessions.js'
-import { asPlugin, changeWhere, newToken, ownHook, relId, removeWhere, serial, unmarkForeignHooks } from './state.js'
+import { asPlugin, changeWhere, holdEvents, newToken, ownHook, relId, removeWhere, serial, unmarkForeignHooks } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsOptions, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 export { hatsStateOf } from './state.js'
@@ -71,7 +71,8 @@ export const hats =
     // a bulk delete's documents side by side; `serial` runs this one account at a time. Any database failure in here
     // throws, so the delete fails with it: with a transaction the whole delete is undone, and without one the caller
     // still gets the error (a switched session through the deleted account is refused anyway, see `applyHat`).
-    const afterDelete: CollectionAfterDeleteHook = ownHook(async ({ id, req }) => {
+    // Its events (a leaving, revoked sessions) are sent only once all of this has finished.
+    const afterDelete: CollectionAfterDeleteHook = ownHook(async ({ id, req }) => holdEvents(req, async () => {
       const p = req.payload
       const me = relId(p, opts.users, id)
       const mineOrGone = (field: string): Where => ({ or: [{ [field]: { equals: me } }, { [field]: { exists: false } }] })
@@ -91,7 +92,7 @@ export const hats =
         }),
       )
       await revokeSessions(p, { or: [{ user: { equals: String(id) } }, { via: { equals: String(id) } }] }, 'account deleted', req)
-    })
+    }))
     const afterLogout: CollectionAfterLogoutHook = ownHook(async ({ req }) => {
       const sid = (req.user as HatsUser | null)?._sid
       if (sid) await changeWhere(req.payload, { collection: SESSIONS as never, where: { sid: { equals: sid } }, data: { revokedAt: new Date().toISOString() } as never, overrideAccess: true, req })

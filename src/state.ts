@@ -123,13 +123,51 @@ export function unmarkForeignHooks(payload: Payload) {
  */
 type ByWhere = { collection: unknown; where: Where; [key: string]: unknown }
 export async function removeWhere(payload: Payload, args: ByWhere) {
-  const result = (await payload.delete(args as never)) as unknown as { docs: unknown[]; errors?: unknown[] }
-  if (result.errors?.length) throw new Error(`Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be removed.`)
+  const result = (await renamed(payload.delete(args as never))) as unknown as { docs: unknown[]; errors?: unknown[] }
+  if (result.errors?.length) throw bulkError(result.errors, `Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be removed.`)
   return result
 }
 export async function changeWhere(payload: Payload, args: ByWhere & { data: unknown }) {
-  const result = (await payload.update(args as never)) as unknown as { docs: unknown[]; errors?: unknown[] }
-  if (result.errors?.length) throw new Error(`Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be changed.`)
+  const result = (await renamed(payload.update(args as never))) as unknown as { docs: unknown[]; errors?: unknown[] }
+  if (result.errors?.length) throw bulkError(result.errors, `Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be changed.`)
+  return result
+}
+
+/**
+ * What the caller sees when a plugin write collided with another change to the same linked set (an account joining
+ * it while this one leaves, say): the database refused one of the two, and trying again works.
+ */
+export const COLLIDED = 'Hats: a linked set was being changed at the same moment, so this couldn\'t finish. Try again.'
+const collided = (message: string) => message === COLLIDED || /write ?conflict|NoSuchTransaction|transaction\b[^.]*\bhas been aborted/i.test(message)
+const messageOf = (e: unknown) => String((e as { message?: unknown } | null)?.message ?? '')
+function bulkError(errors: unknown[], plain: string) {
+  return new Error(errors.map(messageOf).some(collided) ? COLLIDED : plain)
+}
+/** The write's own error, or COLLIDED in its place when the database refused it for a collision. */
+async function renamed<T>(write: Promise<T>): Promise<T> {
+  try {
+    return await write
+  } catch (error) {
+    throw collided(messageOf(error)) ? new Error(COLLIDED) : error
+  }
+}
+
+/**
+ * Events the plugin holds back until the change they describe has been made. `holdEvents` collects every `tell` for
+ * the request made inside `fn` (its hooks included) and sends them once `fn` has finished; if `fn` throws, they are
+ * dropped, so a delete that's undone (it lost a collision with another change, say) never reports a leaving or a
+ * revoked session that didn't happen. Nested holds join the outermost one. Each call chain gets its own, so a bulk
+ * delete's documents, run side by side, can't send each other's events early.
+ */
+type Held = ReadonlyMap<object, HatsEvent[]>
+const holds = new AsyncLocalStorage<Held>()
+export async function holdEvents<T>(req: PayloadRequest, fn: () => Promise<T>): Promise<T> {
+  if (holds.getStore()?.has(req)) return await fn()
+  const queue: HatsEvent[] = []
+  const now = new Map(holds.getStore() ?? [])
+  now.set(req, queue)
+  const result = await holds.run(now, fn)
+  for (const event of queue.splice(0)) await tell(req.payload, req, event)
   return result
 }
 
@@ -194,6 +232,11 @@ export function safeName(error: unknown): string {
 export async function tell(payload: Payload, req: PayloadRequest | undefined, event: HatsEvent) {
   const onEvent = hatsOptions(payload).onEvent
   if (!onEvent) return
+  const queue = req ? holds.getStore()?.get(req) : undefined
+  if (queue) {
+    queue.push(event)
+    return
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<'late'>((resolve) => {
     timer = setTimeout(() => resolve('late'), TELL_MS)

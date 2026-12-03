@@ -3,8 +3,8 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, createLocalReq, getPayload, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { approveLink, checkLinks, hats, linkAccounts, LINKS, MEMBERS, REQUESTS, type HatsEvent, type LinkResult } from '../src/index.js'
-import { asPlugin, attachState, hashToken, newToken, TELL_MS } from '../src/state.js'
+import { approveLink, checkLinks, hats, linkAccounts, LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsEvent, type LinkResult } from '../src/index.js'
+import { asPlugin, attachState, COLLIDED, hashToken, newToken, TELL_MS } from '../src/state.js'
 import type { ResolvedHatsOptions } from '../src/types.js'
 
 /**
@@ -652,6 +652,89 @@ describe.each(MODES)('server linking on %s', (mode) => {
           }
         } else if (!r!.ok) expect(rowC).toBeUndefined()
       })
+
+    // The dissolve held just before it deletes the set's record, so the approver's join (which writes that record)
+    // goes through first and the dissolve then loses. The delete that set it off is undone, so nothing may report it:
+    // no unlinked event and no revoked sessions, and the session through the leaving account still stands.
+    for (const who of ['member row', 'account'] as const)
+      it(`a ${who} deleted while an approver joins its set: when the delete loses, no event goes out and it says try again`, async () => {
+        const boss = await approver(), a = await make(), b = await make(), c = await make()
+        const first = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+        if (!first.ok) throw new Error('setup')
+        const rowB = (await rowOf(b))!
+        const sid = `held-${newToken()}`
+        const later = new Date(Date.now() + 3600_000).toISOString()
+        await payload.create({ collection: SESSIONS as never, data: { sid, user: String(a.id), via: String(b.id), link: String(first.link), hat: 'member', expiresAt: later } as never, overrideAccess: true })
+        const db = payload.db as unknown as Record<string, (args: { collection?: string }) => Promise<unknown>>
+        const saved = { deleteOne: db.deleteOne!, deleteMany: db.deleteMany! }
+        let reached!: () => void
+        let release!: () => void
+        const atPoint = new Promise<void>((r) => (reached = r))
+        const go = new Promise<void>((r) => (release = r))
+        let seen = 0
+        for (const m of ['deleteOne', 'deleteMany'] as const)
+          db[m] = async (args) => {
+            if (args?.collection === LINKS && ++seen === 1) {
+              reached()
+              await go
+            }
+            return await saved[m](args)
+          }
+        let gone: Promise<string>
+        let r: LinkResult
+        try {
+          events.length = 0
+          const del = who === 'account' ? payload.delete({ collection: 'users', id: b.id as Id, overrideAccess: true }) : payload.delete({ collection: MEMBERS as never, id: rowB.id as Id, overrideAccess: true })
+          gone = del.then(() => 'deleted', (e: unknown) => (e as Error).message)
+          await atPoint
+          r = await linkAccounts(await reqAs(boss), { account: c.id, with: a.id, approve: true })
+          release()
+          await gone
+        } finally {
+          release()
+          Object.assign(db, saved)
+        }
+        const outcome = await gone!
+        const left = events.filter((e) => e.type === 'unlinked' || e.type === 'sessions-revoked')
+        const session = (await payload.find({ collection: SESSIONS as never, where: { sid: { equals: sid } }, overrideAccess: true })).docs[0] as unknown as { revokedAt?: string }
+        if (mode === 'mongo') {
+          // With transactions the join wins here every time, and the delete is undone.
+          expect(r!.ok).toBe(true)
+          expect(outcome).toBe(COLLIDED)
+          expect(left).toEqual([])
+          expect((await rowOf(b))?.status).toBe(rowB.status)
+          expect(session.revokedAt ?? null).toBeNull()
+          expect(await sizeOf(first.link)).toBe(3)
+        } else {
+          // Without them the delete goes through, and its events go out after it.
+          expect(outcome).toBe('deleted')
+          expect(left.some((e) => e.type === 'sessions-revoked')).toBe(true)
+          expect(session.revokedAt).toBeTruthy()
+        }
+      })
+
+    it('events wait for the whole change: none go out while the delete is still running', async () => {
+      const a = await make(), b = await make()
+      const first = await linkAccounts(await reqAs(null), { account: a.id, with: b.id })
+      if (!first.ok) throw new Error('setup')
+      const rowB = (await rowOf(b))!
+      const db = payload.db as unknown as Record<string, (args: { collection?: string }) => Promise<unknown>>
+      const saved = { deleteOne: db.deleteOne!, deleteMany: db.deleteMany! }
+      const seenAtSetDelete: string[] = []
+      for (const m of ['deleteOne', 'deleteMany'] as const)
+        db[m] = async (args) => {
+          if (args?.collection === LINKS) seenAtSetDelete.push(...events.map((e) => e.type))
+          return await saved[m](args)
+        }
+      events.length = 0
+      try {
+        await payload.delete({ collection: MEMBERS as never, id: rowB.id as Id, overrideAccess: true })
+      } finally {
+        Object.assign(db, saved)
+      }
+      expect(seenAtSetDelete).toEqual([])
+      expect(events.some((e) => e.type === 'unlinked')).toBe(true)
+    })
 
     /** Fails the listed calls (1-based) of one adapter method on one collection, for the length of `fn`. */
     async function failing<T>(method: string, collection: string, calls: number[], fn: () => Promise<T>): Promise<T> {

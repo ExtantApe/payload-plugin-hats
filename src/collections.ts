@@ -2,7 +2,7 @@ import { APIError, validations, type CollectionConfig, type PayloadRequest, type
 
 import { approvalRefusal, isApprover } from './approval.js'
 import { dissolveIfAlone, revokeSessions } from './sessions.js'
-import { idOf, isDissolving, isInternal, ownHook, tell } from './state.js'
+import { holdEvents, idOf, isDissolving, isInternal, ownHook, tell } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 const internal = isInternal
@@ -103,13 +103,17 @@ export function hatCollections(opts: ResolvedHatsOptions, sql: boolean): Collect
         }),
       ],
       afterDelete: [
-        ownHook(async ({ doc, req }) => {
-          const link = idOf(doc.link)
-          const account = idOf(doc.user)
-          await revokeSessions(req.payload, { and: [{ link: { equals: link } }, { or: [{ user: { equals: account } }, { via: { equals: account } }] }] }, 'unlinked', req)
-          if (!internal(req)) await tell(req.payload, req, { type: 'unlinked', payload: req.payload, link, account, by: req.user ? String((req.user as HatsUser).id) : null })
-          if (!isDissolving(req)) await dissolveIfAlone(req.payload, link, req)
-        }),
+        // Events wait until the set is dissolved too: a dissolve that fails undoes this delete (with a transaction),
+        // and nothing is reported.
+        ownHook(async ({ doc, req }) =>
+          holdEvents(req, async () => {
+            const link = idOf(doc.link)
+            const account = idOf(doc.user)
+            await revokeSessions(req.payload, { and: [{ link: { equals: link } }, { or: [{ user: { equals: account } }, { via: { equals: account } }] }] }, 'unlinked', req)
+            if (!internal(req)) await tell(req.payload, req, { type: 'unlinked', payload: req.payload, link, account, by: req.user ? String((req.user as HatsUser).id) : null })
+            if (!isDissolving(req)) await dissolveIfAlone(req.payload, link, req)
+          }),
+        ),
       ],
     },
   }

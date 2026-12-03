@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.2 (2026-12-03)
+
+- **Security release: small. Host action: none.** The switch-back note shown after a hat change no longer appears to a different account that signs in on the same tab within 60 seconds. No setting changes; a page with `Hat Switcher` makes one more `GET /hats` on the load after a switch.
 
 - The note kept across a switch is read more carefully. A good note is still returned when the browser refuses to remove it (storage blocked). Stored JSON that isn't a note (`null`, a number, a list, an object without a hat) is removed on purpose instead of by way of an error, so a bad note never stays behind.
 

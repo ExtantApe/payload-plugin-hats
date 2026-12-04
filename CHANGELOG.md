@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-03)
 
 - **This is not a security release. A host needs to do nothing unless it wants the new value.** Without `stepUp.rememberPer: 'hat'`, a code is remembered exactly as in 0.7.0.
 - **New `stepUp.rememberPer: 'hat'`.** A good code is remembered for that account and that hat only, for `rememberMinutes` (default 180). Another hat on the same account asks again when `sensitive` or `stepUpWhen` says the switch needs a code, and so does the same hat id on another account, linked or not. `GET /hats` reports `needsCode` per hat the same way. `'account'` stays the default and `'set'` is unchanged.

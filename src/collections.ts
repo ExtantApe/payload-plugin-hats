@@ -1,8 +1,8 @@
 import { APIError, validations, type CollectionConfig, type PayloadRequest, type Validate } from 'payload'
 
-import { exactlyTrue } from './access.js'
+import { approvalRefusal, isApprover } from './approval.js'
 import { dissolveIfAlone, revokeSessions } from './sessions.js'
-import { hatsStateOf, idOf, isDissolving, isInternal, ownHook, tell } from './state.js'
+import { holdEvents, idOf, isDissolving, isInternal, ownHook, tell } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 const internal = isInternal
@@ -22,17 +22,11 @@ const requiredOnWrite: Validate = (value, options) => validations.relationship(v
  */
 const requiredAccount = (sql: boolean) => (sql ? { validate: requiredOnWrite } : { required: true as const })
 
-/**
- * Whether the request's user may approve links. A person never approves their own link: an approver who is (or
- * who signed in as) a member of the set is refused, so the owner's own links need another approver. Only an exact
- * `true` from `canApproveLinks` counts: a truthy value or a thrown error is a no.
- */
-async function approver(opts: ResolvedHatsOptions, req: PayloadRequest) {
-  const user = req.user as HatsUser | null
-  if (!user || user.collection !== opts.users || !opts.canApproveLinks) return false
-  const ask = opts.canApproveLinks
-  return exactlyTrue(() => ask({ req, user }))
-}
+/** Whether the request's user may approve links (see `isApprover`). Who may approve a given set is `approvalRefusal`. */
+const approver = isApprover
+
+/** The admin form's statuses for each refusal, as before `approveLink` shared the rule. */
+const HOOK_STATUS = { notApprover: 403, ownSet: 403, setFull: 400 } as const
 
 export function hatCollections(opts: ResolvedHatsOptions, sql: boolean): CollectionConfig[] {
   const canApprove = ({ req }: { req: PayloadRequest }) => approver(opts, req)
@@ -95,40 +89,31 @@ export function hatCollections(opts: ResolvedHatsOptions, sql: boolean): Collect
           if (data.status === originalDoc.status) return data
           if (originalDoc.status !== 'confirmed' || data.status !== 'approved')
             throw new APIError('Only a confirmed account can be approved, and an approval can’t be undone here: delete the row to unlink.', 400, undefined, true)
-          const me = req.user as HatsUser
-          const people = [String(me.id), hatsStateOf(me)?.via].filter(Boolean) as string[]
-          const mine = await req.payload.count({
-            collection: MEMBERS,
-            where: { and: [{ link: { equals: idOf(originalDoc.link) } }, { user: { in: people } }] },
-            overrideAccess: true,
-            req,
-          })
-          if (mine.totalDocs > 0) throw new APIError('You can’t approve a set you belong to. Ask another administrator.', 403, undefined, true)
-          // The size limit holds at approval too, whatever happened before: a set never has more approved accounts than maxLinked.
-          const approved = await req.payload.count({
-            collection: MEMBERS,
-            where: { and: [{ link: { equals: idOf(originalDoc.link) } }, { status: { equals: 'approved' } }, { id: { not_equals: originalDoc.id } }] },
-            overrideAccess: true,
-            req,
-          })
-          if (approved.totalDocs + 1 > opts.maxLinked) throw new APIError(`A set can hold at most ${opts.maxLinked} accounts.`, 400, undefined, true)
-          return { ...data, approvedBy: me.id, approvedAt: new Date().toISOString() }
+          // The same rule `approveLink` runs: an approver outside the set, with room for one more approved account.
+          const refused = await approvalRefusal(req, opts, { link: idOf(originalDoc.link), approving: 1, except: String(originalDoc.id) })
+          if (refused) throw new APIError(refused.message, HOOK_STATUS[refused.reason], undefined, true)
+          return { ...data, approvedBy: (req.user as HatsUser).id, approvedAt: new Date().toISOString() }
         }),
       ],
       afterChange: [
         ownHook(async ({ doc, previousDoc, operation, req }) => {
+          // Through the bounded path like every other link event, so a slow or failing handler can't fail an approval.
           if (operation === 'update' && previousDoc?.status !== 'approved' && doc.status === 'approved' && !internal(req))
-            await opts.onEvent?.({ type: 'link-approved', req, link: idOf(doc.link), account: idOf(doc.user), by: String((req.user as HatsUser).id) })
+            await tell(req.payload, req, { type: 'link-approved', req, link: idOf(doc.link), account: idOf(doc.user), by: String((req.user as HatsUser).id) })
         }),
       ],
       afterDelete: [
-        ownHook(async ({ doc, req }) => {
-          const link = idOf(doc.link)
-          const account = idOf(doc.user)
-          await revokeSessions(req.payload, { and: [{ link: { equals: link } }, { or: [{ user: { equals: account } }, { via: { equals: account } }] }] }, 'unlinked', req)
-          if (!internal(req)) await tell(req.payload, req, { type: 'unlinked', payload: req.payload, link, account, by: req.user ? String((req.user as HatsUser).id) : null })
-          if (!isDissolving(req)) await dissolveIfAlone(req.payload, link, req)
-        }),
+        // Events wait for the delete's transaction to commit, the dissolve included, so a delete that's undone
+        // reports nothing (see `holdEvents`).
+        ownHook(async ({ doc, req }) =>
+          holdEvents(req, async () => {
+            const link = idOf(doc.link)
+            const account = idOf(doc.user)
+            await revokeSessions(req.payload, { and: [{ link: { equals: link } }, { or: [{ user: { equals: account } }, { via: { equals: account } }] }] }, 'unlinked', req)
+            if (!internal(req)) await tell(req.payload, req, { type: 'unlinked', payload: req.payload, link, account, by: req.user ? String((req.user as HatsUser).id) : null })
+            if (!isDissolving(req)) await dissolveIfAlone(req.payload, link, req)
+          }),
+        ),
       ],
     },
   }

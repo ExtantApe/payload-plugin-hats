@@ -29,16 +29,16 @@ async function actor(req: PayloadRequest) {
   return { opts, user: user!, full: full!, state: state!, person: state!.via ?? String(user!.id) }
 }
 
-const loadUser = async (req: PayloadRequest, id: string) =>
+export const loadUser = async (req: PayloadRequest, id: string) =>
   (await req.payload.findByID({ collection: hatsOptions(req.payload).users as never, id, depth: 0, overrideAccess: true, showHiddenFields: true, disableErrors: true, req })) as HatsUser | null
 
-const labelOf = (u: HatsUser) => String(u.email ?? u.id)
+export const labelOf = (u: HatsUser) => String(u.email ?? u.id)
 
-async function members(req: PayloadRequest, link: string) {
+export async function members(req: PayloadRequest, link: string) {
   const { docs } = await req.payload.find({ collection: MEMBERS as never, where: { link: { equals: link } }, limit: 0, depth: 0, overrideAccess: true, pagination: false, req })
   return docs as unknown as { id: string; user: unknown; status: string }[]
 }
-async function membershipOf(req: PayloadRequest, userId: string) {
+export async function membershipOf(req: PayloadRequest, userId: string) {
   const { docs } = await req.payload.find({ collection: MEMBERS as never, where: { user: { equals: userId } }, limit: 1, depth: 0, overrideAccess: true, pagination: false, req })
   const row = (docs[0] as unknown as { id: string; link: unknown; user: unknown; status: string } | undefined) ?? null
   // Only a row for exactly this account: on MongoDB the text "null" can match a row whose account was cleared.
@@ -377,9 +377,6 @@ const requestLink: Endpoint = {
     }
 
     const work = async () => {
-      const { docs } = await req.payload.find({ collection: opts.users as never, where: { email: { equals: email } }, limit: 1, depth: 0, overrideAccess: true, pagination: false, req })
-      const found = docs[0] as HatsUser | undefined
-      let target = found && String(found.id) !== me && !(await membershipOf(req, String(found.id))) ? found : null
       // One record for every request, with the same fields. Only a real invitation's token can ever be used.
       const token = newToken()
       const hours = opts.confirmHours
@@ -392,17 +389,9 @@ const requestLink: Endpoint = {
           req,
         }),
       )) as { id: string }
-      // One open invitation per account, from anyone, so nobody can fill an inbox with them. The database holds the
-      // rule: `holds` is unique, so of requests arriving together only one can claim the account. Every request makes
-      // the same two writes (a request with no account to claim rewrites its own hold), and any failure to claim
-      // means no invitation, so the asker sees the same thing either way.
-      const claim = target ? { account: relId(req.payload, opts.users, target.id), holds: holdFor(target) } : { holds: hold }
-      const claimed = await asPlugin(req, () => req.payload.update({ collection: REQUESTS as never, id: request.id, data: claim as never, overrideAccess: true, req })).then(
-        () => true,
-        () => false,
-      )
-      if (!claimed) target = null
-      // The asker's own note is the same every time and leaves the address out, so it can't tell them anything.
+      // The asker's own note is the same every time and leaves the address out, so it can't tell them anything. It
+      // goes before anything that depends on the address (looking it up, checking its set, claiming it), so the
+      // work done before it, and when it arrives, is the same for a real address and a made-up one.
       try {
         await opts.sendEmail({
           payload: req.payload,
@@ -413,6 +402,19 @@ const requestLink: Endpoint = {
       } catch (err) {
         req.payload.logger.warn({ err }, 'Hats: link request note not sent')
       }
+      const { docs } = await req.payload.find({ collection: opts.users as never, where: { email: { equals: email } }, limit: 1, depth: 0, overrideAccess: true, pagination: false, req })
+      const found = docs[0] as HatsUser | undefined
+      let target = found && String(found.id) !== me && !(await membershipOf(req, String(found.id))) ? found : null
+      // One open invitation per account, from anyone, so nobody can fill an inbox with them. The database holds the
+      // rule: `holds` is unique, so of requests arriving together only one can claim the account. Every request makes
+      // the same two writes (a request with no account to claim rewrites its own hold), and any failure to claim
+      // means no invitation, so the asker sees the same thing either way.
+      const claim = target ? { account: relId(req.payload, opts.users, target.id), holds: holdFor(target) } : { holds: hold }
+      const claimed = await asPlugin(req, () => req.payload.update({ collection: REQUESTS as never, id: request.id, data: claim as never, overrideAccess: true, req })).then(
+        () => true,
+        () => false,
+      )
+      if (!claimed) target = null
       if (!target) return
       try {
         await opts.sendEmail({
@@ -579,7 +581,7 @@ const confirm: Endpoint = {
 }
 
 /** Whether `v` is an account id written the one way the users collection writes its ids. */
-function exactId(req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown): boolean {
+export function exactId(req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown): boolean {
   if (typeof v !== 'string' && typeof v !== 'number') return false
   const s = String(v)
   const type = (req.payload.collections as Record<string, { customIDType?: string } | undefined>)[opts.users]?.customIDType ?? req.payload.db.defaultIDType

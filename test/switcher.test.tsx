@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { defaultText, type MenuHat } from '../src/client/api.js'
 import { SwitcherView, type SwitcherViewProps } from '../src/client/HatSwitcher.js'
 import { HatsSwitchedNote } from '../src/client/SwitchedNote.js'
-import { actionFor, backHat, cleanCode, clip, currentHatOf, defaultOrder, dropNote, focusAfter, groupsOf, helpLine, NOTE_KEY, radioId, saveNote, shownGroups, takeNote, type SignedInMenu } from '../src/client/model.js'
+import { actionFor, backHat, cleanCode, clip, currentHatOf, defaultOrder, dropNote, focusAfter, groupsOf, helpLine, NOTE_KEY, NOTE_SHOWN, noteWaiting, radioId, saveNote, shownGroups, takeNote, type SignedInMenu } from '../src/client/model.js'
 import { css } from '../src/client/styles.js'
 
 const hat = (id: string, label: string, needsCode = false, sensitive = needsCode): MenuHat => ({ id, label, needsCode, sensitive })
@@ -323,39 +323,159 @@ describe('focus', () => {
 })
 
 describe('the note after a switch', () => {
+  // The account that switched and the hat it put on, as the next page reads them from the menu.
+  const me = { user: 'a1', hat: 'curator' }
+  const curator = { user: 'a1', hatId: 'curator', hat: 'Curator' }
+  const stored = { ...curator, back: null, at: 1000 }
+  // Storage that refuses to remove, and storage that refuses to remove or write.
+  const stuck = (s: ReturnType<typeof store>) => ({ getItem: s.getItem, setItem: s.setItem, removeItem: () => { throw new Error('blocked') } })
+  const frozen = (s: ReturnType<typeof store>) => ({ getItem: s.getItem, setItem: () => { throw new Error('full') }, removeItem: () => { throw new Error('blocked') } })
+
   it('survives one reload and shows once', () => {
     const s = store()
-    saveNote(s, { hat: 'Curator', back: { id: 'member', label: 'Member' } }, 1000)
-    expect(takeNote(s, 2000)).toEqual({ hat: 'Curator', back: { id: 'member', label: 'Member' }, at: 1000 })
-    expect(takeNote(s, 2000)).toBeNull()
+    saveNote(s, { ...curator, back: { id: 'member', label: 'Member' } }, 1000)
+    expect(noteWaiting(s)).toBe(true)
+    expect(takeNote(s, me, 2000)).toEqual({ ...curator, back: { id: 'member', label: 'Member' }, at: 1000 })
+    expect(s.m.size).toBe(0)
+    expect(noteWaiting(s)).toBe(false)
+    expect(takeNote(s, me, 2000)).toBeNull()
   })
   it('can be read without removing it, until it is shown', () => {
     const s = store()
-    saveNote(s, { hat: 'Author', back: { id: 'member', label: 'Member' } }, 1000)
-    expect(takeNote(s, 2000, true)?.hat).toBe('Author')
-    expect(takeNote(s, 2000, true)?.hat).toBe('Author')
+    saveNote(s, { ...curator, back: { id: 'member', label: 'Member' } }, 1000)
+    expect(takeNote(s, me, 2000, true)?.hat).toBe('Curator')
+    expect(takeNote(s, me, 2000, true)?.hat).toBe('Curator')
     dropNote(s)
-    expect(takeNote(s, 2000, true)).toBeNull()
-    saveNote(s, { hat: 'Author', back: null }, 0)
-    expect(takeNote(s, 61_000, true)).toBeNull()
+    expect(takeNote(s, me, 2000, true)).toBeNull()
+    saveNote(s, { ...curator, back: null }, 0)
+    expect(takeNote(s, me, 61_000, true)).toBeNull()
     expect(s.m.size).toBe(0)
   })
 
   it('drops a stale, future or malformed note', () => {
     const s = store()
-    saveNote(s, { hat: 'Curator', back: null }, 0)
-    expect(takeNote(s, 61_000)).toBeNull()
-    saveNote(s, { hat: 'Curator', back: null }, 100_000)
-    expect(takeNote(s, 0)).toBeNull()
+    saveNote(s, { ...curator, back: null }, 0)
+    expect(takeNote(s, me, 61_000)).toBeNull()
+    saveNote(s, { ...curator, back: null }, 100_000)
+    expect(takeNote(s, me, 0)).toBeNull()
     s.setItem(NOTE_KEY, '{nope')
-    expect(takeNote(s)).toBeNull()
-    s.setItem(NOTE_KEY, JSON.stringify({ hat: 3, at: Date.now() }))
-    expect(takeNote(s)).toBeNull()
+    expect(takeNote(s, me)).toBeNull()
+    s.setItem(NOTE_KEY, JSON.stringify({ hat: 3, at: Date.now(), user: 'a1', hatId: 'curator' }))
+    expect(takeNote(s, me)).toBeNull()
+    expect(s.m.size).toBe(0)
+  })
+  it('removes JSON that isn’t a note, whatever it parses to', () => {
+    for (const raw of ['null', '7', '"x"', '[]', 'true', '{}', JSON.stringify({ hat: 'A', at: 'soon', user: 'a1', hatId: 'curator' })]) {
+      const s = store()
+      s.setItem(NOTE_KEY, raw)
+      expect({ raw, note: takeNote(s, me, 1000, true) }).toEqual({ raw, note: null })
+      expect({ raw, left: s.m.size }).toEqual({ raw, left: 0 })
+    }
+  })
+  it('never shows a note to another account, or to the same account in another hat, and removes it', () => {
+    for (const reader of [{ user: 'b2', hat: 'curator' }, { user: 'a1', hat: 'member' }, { user: 'a1', hat: null }, { user: 'A1', hat: 'curator' }]) {
+      for (const keep of [false, true]) {
+        const s = store()
+        saveNote(s, { ...curator, back: { id: 'member', label: 'Member' } }, 1000)
+        expect({ reader, keep, note: takeNote(s, reader, 2000, keep) }).toEqual({ reader, keep, note: null })
+        expect({ reader, keep, left: s.m.size }).toEqual({ reader, keep, left: 0 })
+      }
+    }
+  })
+  it('drops a note when nobody is signed in or the reader isn’t known', () => {
+    for (const reader of [null, undefined]) {
+      const s = store()
+      saveNote(s, { ...curator, back: null }, 1000)
+      expect(takeNote(s, reader, 2000, true)).toBeNull()
+      expect(s.m.size).toBe(0)
+    }
+  })
+  it('drops a note that names no account or no hat, such as one saved before an upgrade', () => {
+    const old = { hat: 'Curator', back: { id: 'member', label: 'Member' }, at: 1000 }
+    for (const note of [old, { ...old, user: 'a1' }, { ...old, hatId: 'curator' }, { ...old, user: '', hatId: 'curator' }, { ...old, user: 7, hatId: 'curator' }, { ...old, user: null, hatId: 'curator' }, { ...old, user: 'a1', hatId: null }]) {
+      const s = store()
+      s.setItem(NOTE_KEY, JSON.stringify(note))
+      expect({ note, got: takeNote(s, me, 2000, true) }).toEqual({ note, got: null })
+      expect({ note, left: s.m.size }).toEqual({ note, left: 0 })
+    }
+    // A reader without a hat never matches a note without one.
+    const s = store()
+    s.setItem(NOTE_KEY, JSON.stringify({ ...old, user: 'a1', hatId: null }))
+    expect(takeNote(s, { user: 'a1', hat: null }, 2000)).toBeNull()
+    expect(s.m.size).toBe(0)
+  })
+  it('matches a numeric account id with the id saved as text', () => {
+    const s = store()
+    saveNote(s, { user: 12, hatId: 'curator', hat: 'Curator', back: null }, 1000)
+    expect(JSON.parse(s.m.get(NOTE_KEY)!).user).toBe('12')
+    expect(takeNote(s, { user: 12, hat: 'curator' }, 2000)).toEqual({ user: '12', hatId: 'curator', hat: 'Curator', back: null, at: 1000 })
+    expect(s.m.size).toBe(0)
+  })
+  it('still returns a good note when removing it fails, and returns nothing for a bad one', () => {
+    const s = store()
+    saveNote(s, { ...curator, back: null }, 1000)
+    expect(takeNote(stuck(s), me, 2000)).toEqual(stored)
+    s.setItem(NOTE_KEY, 'null')
+    expect(takeNote(stuck(s), me, 2000)).toBeNull()
+  })
+  it('shows a note once when storage refuses to remove it: the next read finds the shown marker', () => {
+    const s = store()
+    saveNote(s, { ...curator, back: null }, 1000)
+    const page = stuck(s)
+    expect(takeNote(page, me, 2000)).toEqual(stored)
+    expect(s.m.get(NOTE_KEY)).toBe(NOTE_SHOWN)
+    expect(noteWaiting(page)).toBe(false)
+    expect(takeNote(page, me, 2000)).toBeNull()
+    // A later page load has no memory of this one; the marker alone stops the note.
+    const next = stuck(s)
+    expect(noteWaiting(next)).toBe(false)
+    expect(takeNote(next, me, 3000)).toBeNull()
+    expect(s.m.get(NOTE_KEY)).toBe(NOTE_SHOWN)
+  })
+  it('shows a note once when it is read with keep and then dropped while removal fails', () => {
+    const s = store()
+    saveNote(s, { ...curator, back: null }, 1000)
+    const page = stuck(s)
+    expect(takeNote(page, me, 2000, true)).toEqual(stored)
+    expect(takeNote(page, me, 2000, true)).toEqual(stored)
+    dropNote(page)
+    expect(s.m.get(NOTE_KEY)).toBe(NOTE_SHOWN)
+    expect(takeNote(page, me, 2000, true)).toBeNull()
+  })
+  it('treats a removal that does nothing as a failed one', () => {
+    const s = store()
+    saveNote(s, { ...curator, back: null }, 1000)
+    const page = { getItem: s.getItem, setItem: s.setItem, removeItem: () => undefined }
+    expect(takeNote(page, me, 2000)).toEqual(stored)
+    expect(s.m.get(NOTE_KEY)).toBe(NOTE_SHOWN)
+    expect(takeNote(page, me, 2000)).toBeNull()
+  })
+  it('when storage refuses to remove and to write, shows a note once per page load until it is 60 seconds old', () => {
+    const s = store()
+    saveNote(s, { ...curator, back: null }, 1000)
+    const raw = s.m.get(NOTE_KEY)
+    const page = frozen(s)
+    expect(takeNote(page, me, 2000)).toEqual(stored)
+    // The note is still stored, and this page remembers it showed it.
+    expect(s.m.get(NOTE_KEY)).toBe(raw)
+    expect(noteWaiting(page)).toBe(false)
+    expect(takeNote(page, me, 2000)).toBeNull()
+    expect(takeNote(page, me, 2000, true)).toBeNull()
+    // A new page load (a new storage object here) has no memory: the note shows once more there.
+    const next = frozen(s)
+    expect(takeNote(next, me, 3000)).toEqual(stored)
+    expect(takeNote(next, me, 3000)).toBeNull()
+    // Past 60 seconds it never shows, on any page. Another account never sees it at all.
+    expect(takeNote(frozen(s), me, 61_001)).toBeNull()
+    expect(takeNote(frozen(s), { user: 'b2', hat: 'curator' }, 3000)).toBeNull()
+    expect(s.m.get(NOTE_KEY)).toBe(raw)
   })
   it('keeps going when storage refuses', () => {
     const broken = { getItem: () => { throw new Error('blocked') }, setItem: () => { throw new Error('full') }, removeItem: () => undefined }
-    expect(() => saveNote(broken, { hat: 'x', back: null })).not.toThrow()
-    expect(takeNote(broken)).toBeNull()
+    expect(() => saveNote(broken, { user: 'a1', hatId: 'x', hat: 'x', back: null })).not.toThrow()
+    expect(noteWaiting(broken)).toBe(false)
+    expect(takeNote(broken, me)).toBeNull()
+    expect(() => dropNote(broken)).not.toThrow()
   })
 })
 

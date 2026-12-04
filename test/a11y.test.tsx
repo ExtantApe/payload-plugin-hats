@@ -88,8 +88,12 @@ describe('switching status (WCAG 4.1.3)', () => {
 })
 
 describe('the note: dismiss and the banner (WCAG 2.4.3, 2.4.11)', () => {
+  // The page after the switch: signed in as the account that switched, wearing the hat it put on.
+  const serve = (m: unknown) => vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(m), { status: 200 })))
+  const curator = { user: 'a1', hatId: 'curator', hat: 'Curator', back: { id: 'member', label: 'Member' } }
   const show = async () => {
-    saveNote(session(), { hat: 'Curator', back: { id: 'member', label: 'Member' } })
+    serve({ ...menu, hat: 'curator' })
+    saveNote(session(), curator)
     render(
       <>
         <button className="hats-sw-trigger">Acting as Curator</button>
@@ -106,7 +110,8 @@ describe('the note: dismiss and the banner (WCAG 2.4.3, 2.4.11)', () => {
     expect(document.activeElement).toBe(document.querySelector('.hats-sw-trigger'))
   })
   it('without a trigger, moves focus to the h1 with tabindex -1, and takes the tabindex off after', async () => {
-    saveNote(session(), { hat: 'Curator', back: { id: 'member', label: 'Member' } })
+    serve({ ...menu, hat: 'curator' })
+    saveNote(session(), curator)
     render(
       <>
         <h1>Dashboard</h1>
@@ -130,6 +135,45 @@ describe('the note: dismiss and the banner (WCAG 2.4.3, 2.4.11)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(document.documentElement.style.scrollPaddingBottom).toBe('5px')
     vi.restoreAllMocks()
+  })
+})
+
+describe('the note belongs to the account that switched', () => {
+  const serve = (m: unknown, status = 200) => {
+    const f = vi.fn(async () => new Response(JSON.stringify(m), { status }))
+    vi.stubGlobal('fetch', f)
+    return f
+  }
+  const curator = { user: 'a1', hatId: 'curator', hat: 'Curator', back: { id: 'member', label: 'Member' } }
+  const settled = async (f: ReturnType<typeof serve>) => {
+    await waitFor(() => expect(f).toHaveBeenCalled())
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  it('shows nothing to a different account signed in on the same tab, and removes the note', async () => {
+    const f = serve({ ...menu, account: { id: 'c3', label: 'other@example.invalid' }, signedInAs: 'c3', hat: 'curator' })
+    saveNote(session(), curator)
+    render(<HatsSwitchedNote />)
+    await settled(f)
+    expect(screen.queryByText(/Now acting as/)).toBeNull()
+    expect(screen.queryByText(/Member/)).toBeNull()
+    expect(window.sessionStorage.length).toBe(0)
+  })
+  it('shows nothing when signed out, when the hat worn differs, or when the site can’t say who is signed in, and removes the note', async () => {
+    for (const [answer, status] of [[{ signedIn: false }, 200], [{ ...menu, hat: 'member' }, 200], [{ message: 'No.' }, 500]] as const) {
+      const f = serve(answer, status)
+      saveNote(session(), curator)
+      render(<HatsSwitchedNote />)
+      await settled(f)
+      expect(screen.queryByText(/Now acting as/)).toBeNull()
+      expect(window.sessionStorage.length).toBe(0)
+      cleanup()
+    }
+  })
+  it('doesn’t ask who is signed in when there is no note', async () => {
+    const f = serve(menu)
+    render(<HatsSwitchedNote />)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(f).not.toHaveBeenCalled()
   })
 })
 

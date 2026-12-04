@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { hats, hatsStateOf, MEMBERS, SESSIONS, switchSession, type Hat, type HatsUser } from '../src/index.js'
 import { asPlugin } from '../src/state.js'
-import { memoryKey, remembered } from '../src/stepup.js'
+import { memoryKey, remembered, rememberedAt, rememberKey } from '../src/stepup.js'
 import type { ResolvedHatsOptions } from '../src/types.js'
 
 /**
@@ -322,5 +322,28 @@ describe('startup', () => {
     for (const good of ['account', 'set', 'hat', undefined]) expect(start(good), String(good)).toThrow(/no auth collection/)
     expect(() => hats({ ...base, stepUp })({ collections: [] } as never)).toThrow(/no auth collection/)
     expect(() => hats(base)({ collections: [] } as never)).toThrow(/no auth collection/)
+  })
+})
+
+describe('rememberKey and rememberedAt, exported for a site that reads the memory itself', () => {
+  const opts = (per: unknown) => ({ stepUp: { rememberPer: per } }) as unknown as ResolvedHatsOptions
+  it('builds the same key the plugin stores', () => {
+    for (const per of ['account', 'set', 'hat', undefined, 'bogus']) {
+      for (const hat of ['admin', null, undefined, '']) {
+        expect(rememberKey(per, { account: 'a1', set: 's1', hat }), `${String(per)}/${String(hat)}`).toBe(memoryKey(opts(per), 'a1', 's1', hat))
+        expect(rememberKey(per, { account: 'a1', set: null, hat })).toBe(memoryKey(opts(per), 'a1', null, hat))
+      }
+    }
+    expect(rememberKey('hat', { account: 'a1', hat: 'admin' })).toBe('hat:["a1","admin"]')
+    expect(rememberKey('hat', { account: 'a1' })).toBeNull()
+  })
+  it('reads a remembered time only for an own, string entry', () => {
+    const at = '2026-12-04T00:00:00.000Z'
+    expect(rememberedAt({ k: at }, 'k')).toBe(at)
+    expect(rememberedAt({ k: at }, null)).toBeNull()
+    expect(rememberedAt(null, 'k')).toBeNull()
+    expect(rememberedAt(undefined, 'k')).toBeNull()
+    expect(rememberedAt({ k: 5 } as never, 'k')).toBeNull()
+    expect(rememberedAt({}, 'toString')).toBeNull()
   })
 })

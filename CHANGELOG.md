@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1 (2026-12-04)
+
+- **This is not a security release. A host needs to do nothing.**
+- **New `rememberKey(rememberPer, { account, set?, hat? })` and `rememberedAt(steppedUp, key)`, exported from the package root.** A site that reads the step-up memory itself can build the same key the plugin stores, so the two can't drift apart. `rememberKey` returns `null` when nothing is remembered under that value, for example `'hat'` with no hat.
+- The `switched` event already carries `hat`, the hat switched into, which is the hat a code was given for. Nothing changed there; a test now pins it.
+
 ## 0.8.0 (2026-12-03)
 
 - **This is not a security release. A host needs to do nothing unless it wants the new value.** Without `stepUp.rememberPer: 'hat'`, a code is remembered exactly as in 0.7.0.

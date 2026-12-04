@@ -856,6 +856,7 @@ describe('stepUpWhen and remembering per set', () => {
     await call('/hats/switch', token, { hat: 'admin' }) // remembered
     const sw = events.filter((e) => e.type === 'switched') as Extract<HatsEvent, { type: 'switched' }>[]
     expect(sw.map((e) => e.steppedUp)).toEqual([false, true, false, false])
+    expect(sw.map((e) => e.hat)).toEqual(['member', 'admin', 'member', 'admin']) // the hat the code was given for
   })
 })
 

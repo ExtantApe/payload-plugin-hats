@@ -8,6 +8,7 @@ import { asPlugin, changeWhere, holdEvents, newToken, ownHook, relId, removeWher
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsOptions, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 export { hatsStateOf } from './state.js'
+export { rememberKey, rememberedAt } from './stepup.js'
 export { applyHat, cleanupSessions, revokeSessions } from './sessions.js'
 export { LINKS, MEMBERS, REQUESTS, SESSIONS } from './types.js'
 export type { SwitchInput, SwitchResult }

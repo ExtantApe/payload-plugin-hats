@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-12-03: a code remembered per hat
+
+- New promises: with `stepUp.rememberPer: 'hat'` a good code covers that account and that hat only; it still expires after `rememberMinutes`; an entry stored under `'account'` or `'set'` covers no hat; a read with no hat id is not remembered; `'account'` (the default) and `'set'` behave as before; a `rememberPer` outside the three values refuses to start.
+- Covered: `test/remember-hat.test.ts` (10 cases, in-memory MongoDB). Each refusal checks the status, the reason and that the session record, the account and the worn hat are unchanged: another hat on the same account through `switchSession` and the endpoint, a wrong code, the same hat on a linked account, an entry aged past 180 minutes and past a 30-minute `rememberMinutes`, and stored account and set entries read under `'hat'`. `GET /hats` is checked to say the same as the switch. Unit cases cover a missing or non-text hat id, values outside the three, and keys that can't be spelled to read as another account and hat. The default and `'account'` write the account key and cover both sensitive hats; `'set'` writes the set key and covers the linked account. Startup: 15 bad values refuse, the three good ones and none pass. Mutation checks: dropping the hat id from either read, or from the write, fails tests.
+- Gaps skipped: SQL adapters (the entry is a key in the session's existing JSON field, with no database-specific code); the code screen in a browser (the client reads `needsCode` per hat as before, and no client code changed); `rememberMinutes` itself isn't validated at startup (unchanged, outside this change).
+
 ## 2026-12-03: server linking after the sixth security review
 
 - New promise: once the transaction a clean-up started in has ended, no database call made from that clean-up runs, one already under way included; it is refused with the ended-transaction message when the adapter looks up its transaction.

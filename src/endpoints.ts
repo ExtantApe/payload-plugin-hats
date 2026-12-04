@@ -92,7 +92,7 @@ const me: Endpoint = {
     const from = { user: req.user as HatsUser, hat: worn?.id ?? null }
     const setId = mine?.status === 'approved' ? idOf(mine.link) : null
     const asks = async (target: HatsUser, targetHats: Hat[], h: Hat, sameAccount: boolean) =>
-      !(sameAccount && h.id === worn?.id) && (await needsStepUp(opts, { req, from, target, hats: targetHats, hat: h })) && !remembered(opts, s?.steppedUp, String(target.id), setId)
+      !(sameAccount && h.id === worn?.id) && (await needsStepUp(opts, { req, from, target, hats: targetHats, hat: h })) && !remembered(opts, s?.steppedUp, String(target.id), setId, h.id)
     // The set as this account may see it: an account nobody has confirmed yet stays hidden, so a request never
     // reveals whether an email has an account here.
     const set: { id: string | number; label: string; status: string; you: boolean }[] = []
@@ -237,7 +237,7 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
   let gaveCode = false
   const setId = (await membershipOf(req, to).then((m) => (m?.status === 'approved' ? idOf(m.link) : null))) ?? null
   const from = { user: req.user as HatsUser, hat: fromHat }
-  if (hat!.id !== nowWearing && (await needsStepUp(opts, { req, from, target: target!, hats, hat: hat! })) && !remembered(opts, steppedUp, to, setId)) {
+  if (hat!.id !== nowWearing && (await needsStepUp(opts, { req, from, target: target!, hats, hat: hat! })) && !remembered(opts, steppedUp, to, setId, hat!.id)) {
     if (!opts.stepUp) refuse('This site has no second factor for switching up.', 403, 'noSecondFactor')
     // Only an exact `true` passes either check; a truthy answer such as `{ valid: false }`, or a thrown error, is a no.
     const stepUp = opts.stepUp!
@@ -246,7 +246,8 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
     const code = typeof body.code === 'string' ? body.code.trim() : ''
     if (!code) return { ok: false, status: 401, reason: 'needsCode', message: 'Enter a code from that account’s authenticator app.' }
     if (!(await exactlyTrue(() => stepUp.verify({ req, user: target!, code, ...ctx })))) refuse('That code didn’t work. Try a new one.', 403, 'wrongCode')
-    steppedUp[memoryKey(opts, to, setId)] = new Date().toISOString()
+    const key = memoryKey(opts, to, setId, hat!.id)
+    if (key !== null) steppedUp[key] = new Date().toISOString()
     gaveCode = true
   }
 

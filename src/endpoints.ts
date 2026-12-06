@@ -20,7 +20,7 @@ export const refuse = (message: string, status = 403, reason?: string): never =>
 }
 
 /** The acting account, its full record (all roles, not the hat), and the session's hat state. */
-export async function actor(req: PayloadRequest, noSession = 400) {
+export async function actor(req: PayloadRequest, noSession = 400, checkFirst = true) {
   const opts = hatsOptions(req.payload)
   const user = req.user as HatsUser | null
   if (!user || user.collection !== opts.users) refuse('Sign in first.', 401, 'signIn')
@@ -28,7 +28,14 @@ export async function actor(req: PayloadRequest, noSession = 400) {
   if (!state) refuse('Switching needs a browser sign-in.', noSession, 'signIn')
   const full = await loadUser(req, String(user!.id))
   if (!full) refuse('Sign in first.', 401, 'signIn')
-  return { opts, user: user!, full: full!, state: state!, person: state!.via ?? String(user!.id) }
+  const person = state!.via ?? String(user!.id)
+  // A switched session answers for the person who first signed in, so one the host has since disabled or marked a minor
+  // gets nothing from the plugin's own endpoints. The switch and the sign-in read ask for themselves, so they pass false.
+  if (checkFirst && person !== String(user!.id)) {
+    const first = await loadUser(req, person)
+    if (!first || (await disabledState(opts, req, first)) !== 'no' || !(await mayBeLinked(opts, req, first))) refuse('That isn’t available for this account.', 403, 'notAvailable')
+  }
+  return { opts, user: user!, full: full!, state: state!, person }
 }
 
 export const loadUser = async (req: PayloadRequest, id: string) =>
@@ -212,7 +219,7 @@ export function loginBar(payload: PayloadRequest['payload'], opts: ResolvedHatsO
 
 async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<SwitchResult> {
   refuseCrossSite(req)
-  const { opts, full, state, person } = await actor(req)
+  const { opts, full, state, person } = await actor(req, 400, false)
   await blockedReason(req, opts, 'switch')
   const current = String(full.id)
   const to = body.account == null || body.account === '' ? current : String(body.account)
@@ -241,7 +248,9 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
     const first = person === current ? null : await loadUser(req, person)
     if (person !== current && !first) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
     for (const who of first ? [first, full, target!] : [full, target!]) {
-      if ((await disabledState(opts, req, who)) !== 'no' || !(await mayBeLinked(opts, req, who))) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
+      // Going back to the account the person first signed in with is the way out, so that account's own link rule doesn't apply to it.
+      const home = to === person && (who === first || who === target)
+      if ((await disabledState(opts, req, who)) !== 'no' || (!home && !(await mayBeLinked(opts, req, who)))) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
     }
   }
   const { linked } = await linkedAccounts(req, current)

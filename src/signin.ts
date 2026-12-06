@@ -66,7 +66,7 @@ async function core(payload: Payload, accountId: unknown, options: AccountToSign
   const req = options.req
   // The caller is whoever `req.user` is, on this Payload. Nothing else says who is asking.
   if (!req || req.payload !== payload) refuse('Sign in first.', 401, 'signIn')
-  const { opts, full, state, person } = await actor(req!, 401)
+  const { opts, full, state, person } = await actor(req!, 401, false)
   await blockedReason(req!, opts, 'signIn')
   const me = String(full.id)
   const notLinked = () => refuse('That account isn’t linked to this one.', 403, 'notLinked')

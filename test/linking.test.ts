@@ -3,7 +3,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, createLocalReq, getPayload, type Endpoint, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { approveLink, getLinkedSet, hats, HatsRefusal, LINKS, linkAccounts, linkTrusted, MEMBERS, REQUESTS, requestLink, SESSIONS, switchSession, type HatsAction, type HatsEvent, type HatsUser } from '../src/index.js'
+import { approveLink, decouple, getLinkedSet, hats, HatsRefusal, LINKS, linkAccounts, linkTrusted, listLinkedAccounts, MEMBERS, REQUESTS, requestLink, SESSIONS, switchSession, unlinkAccount, type HatsAction, type HatsEvent, type HatsUser } from '../src/index.js'
 import { asPlugin, hatsOptions, linkWorkSettled } from '../src/state.js'
 
 /**
@@ -537,6 +537,26 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
           expect(after.status).toBe(401)
         }
       }
+    })
+
+    it('a minor first signer gets nothing from the plugin’s own endpoints in a switched session, except the way back to their own account', async () => {
+      const [a, b, c] = [await make(), await make(), await make()]
+      await setOf([a, b, c])
+      const first = await call('/hats/switch', a, { account: b.id, hat: 'member' }, await login(a))
+      expect(first.status).toBe(200)
+      await flag(a, { minor: true })
+      const req = await reqAs(b, '/hats/switch', {}, first.token!)
+      const before = await snap()
+      const no = { ok: false, status: 403, reason: 'notAvailable' }
+      expect(await requestLink(req, { email: c.email })).toMatchObject(no)
+      expect(await listLinkedAccounts(req)).toMatchObject(no)
+      expect(await unlinkAccount(req, { account: c.id })).toMatchObject(no)
+      expect(await decouple(req)).toMatchObject(no)
+      await linkWorkSettled()
+      expect(mail).toEqual([])
+      expect(await snap()).toEqual(before)
+      // Back to the account they signed in with is allowed, so they are never stuck in the other person's session.
+      expect(await switchSession(req, { account: a.id, hat: 'member' })).toMatchObject({ ok: true })
     })
   })
 

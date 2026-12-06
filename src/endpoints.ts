@@ -2,7 +2,7 @@ import { addDataAndFileToRequest, APIError, getFieldsToSign, jwtSign, type Endpo
 import { addSessionToUser, generateCookie } from 'payload/shared'
 
 import { blockedBy, exactlyTrue } from './access.js'
-import { checkLink, mayBeLinked, overFull } from './linking.js'
+import { checkLink, disabledState, mayBeLinked, overFull } from './linking.js'
 import { cleanupSessions, isOffered, revokeSessions, revokeSid, sessionBySid, sharedLink, tombstone, wornHat } from './sessions.js'
 import { memoryKey, needsStepUp, remembered } from './stepup.js'
 import { asPlugin, DISSOLVING, hashToken, hatsOptions, hatsStateOf, idOf, newToken, relId, removeWhere, tell, trackWork, unmarked, withMark } from './state.js'
@@ -220,7 +220,12 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
   const usersAuth = req.payload.collections[opts.users as never]!.config.auth
   if (to !== current && usersAuth.verify && (target as { _verified?: unknown })._verified === false) refuse('That account’s email isn’t confirmed yet.', 403, 'unverified')
   // An account the host says can't be in a set can't be switched into either, whatever its row says.
-  if (to !== current && !(await mayBeLinked(opts, req, target!))) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
+  // The same check covers the signed-in account, and a disabled one on either side, so a switch can't go where linking wouldn't.
+  if (to !== current) {
+    for (const who of [full, target!]) {
+      if ((await disabledState(opts, req, who)) !== 'no' || !(await mayBeLinked(opts, req, who))) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
+    }
+  }
   const { linked } = await linkedAccounts(req, current)
   const s = await sessionBySid(req.payload, state.sid, req)
   const ownHats = opts.hatsOf(full)

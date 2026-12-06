@@ -2,9 +2,16 @@
 
 Newest first.
 
+## 2026-12-06: server paths and the switch meet the shared check; startup fails closed
+
+- New promises: `linkAccounts`, `approveLink` and a repeat approval run the shared check; a switch is refused when the signed-in account or the target is a minor or disabled; a mistyped `canBeLinked` or `disable` refuses to start.
+- Gap found by the security review and closed: those server paths and the switch skipped `canBeLinked` and `disable.isDisabled`. Added 28 cases in `test/linking.test.ts` ("server code and the switch meet the same check"), each run with and without transactions: minor or disabled accounts joining a new or existing set, the five answers that aren't an exact `true`, an account that became a minor or disabled after confirming, and both sides of a switch. Three cases in `test/startup-linking.test.ts` for the startup check.
+- Full suite after the change: 493 passed.
+- Gaps skipped: SQL adapters, a host's own transaction through `req`.
+
 ## 2026-12-02: the shared link check, linkTrusted, canBeLinked, blocked's action
 
-Suite: 225 tests before, 319 after.
+Suite: 225 tests before this work. 493 pass now, after merging main and the fixes below.
 
 - New promises: one check behind the request, both confirmations, the approval and `linkTrusted`; `linkTrusted` is server-only and leaves nothing changed when it refuses; `canBeLinked` and `disable.isDisabled` fail closed; `blocked` is told the action and is asked before a confirmation; a set never passes `maxLinked`, also when links arrive together; the collections stay closed to outside writes.
 - Always covered (access, refusals, fail closed), all in `test/linking.test.ts`, on MongoDB with and without transactions. Each README table row has a test named "row:" that checks status, reason and an unchanged snapshot of sets, rows, requests, session records and accounts:

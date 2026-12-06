@@ -2,7 +2,7 @@
 
 Linked accounts and role hats for Payload. One person links their accounts and switches between them, and an account with several roles acts in one at a time. Switching up into a sensitive role asks for a second factor.
 
-**Status:** early, 0.x. All 465 tests pass. The server ones run against a real Payload 3.92 and MongoDB, with made-up roles and a fake second factor. The redesigned switch has unit tests for its order, gating, button markup, code screen and focus targets, and was run in a browser at 390 and 1280 px wide on a local copy of a site with made-up accounts: keyboard open, Escape, the focus trap, Cancel back to the hat, a one-tap switch and the note after it (that browser run was before the button and note changes below, and wasn't repeated). A real authenticator code wasn't tried with the new switch; the server refused the made-up code, as it should. It isn't in use on any site yet.
+**Status:** early, 0.x. All 493 tests pass. The server ones run against a real Payload 3.92 and MongoDB, with made-up roles and a fake second factor. The redesigned switch has unit tests for its order, gating, button markup, code screen and focus targets, and was run in a browser at 390 and 1280 px wide on a local copy of a site with made-up accounts: keyboard open, Escape, the focus trap, Cancel back to the hat, a one-tap switch and the note after it (that browser run was before the button and note changes below, and wasn't repeated). A real authenticator code wasn't tried with the new switch; the server refused the made-up code, as it should. It isn't in use on any site yet.
 
 ## What it does
 
@@ -153,7 +153,7 @@ Three functions for a site's own server code, beside the endpoints. `requestLink
 
 **`linkTrusted` and `getLinkedSet` are for server code only.** The plugin adds no endpoint for either, and Payload serves only collections and registered endpoints over REST and GraphQL, so nothing outside your server can call them. If you wrap one in a route of your own, that route's access is yours to get right. The collections stay closed as before: `hat-links` refuses create, update and delete from any user, and `hat-members` refuses a create from anything but the plugin, server code with `overrideAccess` included.
 
-**One check for every way of linking.** A link request, the invited account's confirmation, the asker's own confirmation, an approval and `linkTrusted` all call one function, so they can't drift apart. In order it refuses: the same account twice (`sameAccount`), an account that is already in another set or would be in two (`alreadyLinked`), an account `disable.isDisabled` doesn't call in use (`disabled`), an account `canBeLinked` doesn't allow (`notLinkable`), and a set that would pass `maxLinked` (`setFull`). After a write that adds rows, the set is read again, and a call that finds it over `maxLinked` takes its own rows back. Two links that both pass the check a moment apart can therefore both be refused, and the set never ends up over the limit.
+**One check for every way of linking.** A link request, the invited account's confirmation, the asker's own confirmation, an approval (the admin form, `approveLink` and a repeat `linkAccounts`), `linkAccounts` and `linkTrusted` all call one function, so they can't drift apart. In order it refuses: the same account twice (`sameAccount`), an account that is already in another set or would be in two (`alreadyLinked`), an account `disable.isDisabled` doesn't call in use (`disabled`), an account `canBeLinked` doesn't allow (`notLinkable`), and a set that would pass `maxLinked` (`setFull`). After a write that adds rows, the set is read again, and a call that finds it over `maxLinked` takes its own rows back. Two links that both pass the check a moment apart can therefore both be refused, and the set never ends up over the limit.
 
 ### What is refused
 
@@ -164,8 +164,9 @@ Every row fails closed. A hook that throws, or answers anything but the exact va
 | Any call | A signed-in account of the users collection, in a Hats session | `signIn` 401 |
 | Any write | Only when `blocked` answers null | `blocked` 409 (covers masquerade and read-only sessions) |
 | `requestLink` | Both accounts pass `canBeLinked`, `canApproveLinks` is set, `limit` allows | `linkingOff` 403, `tooMany` 429, `setFull` 400. A non-linkable invitee answers 202 like any unknown address, so nothing leaks. |
+| `linkAccounts`, `approveLink` | Server code. The same check as a person's request, so a minor's or disabled account is refused here too | `disabled`, `notLinkable`, `alreadyLinked` (as `otherSet`), `setFull`, returned as a result |
 | `linkTrusted` | Server code. Plugin still enforces: different accounts, neither in another set, size limit, `canBeLinked` on both, no disabled account | `setFull`, `alreadyLinked`, `notLinkable`, `disabled` (thrown to server code, not shown to people) |
-| Switch into an account `canBeLinked` refuses | Never | `notAvailable` 403 |
+| Switch when either the signed-in account or the target is refused by `canBeLinked` or disabled by `isDisabled` | Never | `notAvailable` 403 |
 | Host hook (`blocked`, `canBeLinked`, `isDisabled`) throws | Never goes ahead | `blocked` 409, `notLinkable` 403, `disabled` 403 |
 
 What the table leaves to the rows around it:

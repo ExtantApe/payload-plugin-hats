@@ -5,10 +5,57 @@ Newest first.
 ## 2026-12-06: server paths and the switch meet the shared check; startup fails closed
 
 - New promises: `linkAccounts`, `approveLink` and a repeat approval run the shared check; a switch is refused when the signed-in account or the target is a minor or disabled; a mistyped `canBeLinked` or `disable` refuses to start.
-- Gap found by the security review and closed: those server paths and the switch skipped `canBeLinked` and `disable.isDisabled`. Added 28 cases in `test/linking.test.ts` ("server code and the switch meet the same check"), each run with and without transactions: minor or disabled accounts joining a new or existing set, the five answers that aren't an exact `true`, an account that became a minor or disabled after confirming, and both sides of a switch. Three cases in `test/startup-linking.test.ts` for the startup check.
+- Gap found by the security review and closed: those server paths and the switch skipped `canBeLinked` and `disable.isDisabled`. Added 28 cases in `test/linking.test.ts` ("server code and the switch meet the same check"), each run with and without transactions: minor or disabled accounts joining a new or existing set, the five answers that aren't an exact `true`, an account that became a minor or disabled after confirming, and both sides of a switch. Four cases in `test/startup-linking.test.ts` for the startup check.
 - Suite before this entry: 225 before the 2026-12-02 work, 319 after it. Full suite now: 495 passed, after merging main.
 - Also closed from the delta review: a person who first signed in and was disabled or marked a minor afterwards could still switch between linked accounts. One case in `test/linking.test.ts`, which fails without the fix.
+- Closed after the review of the merged PR 17 head: `accountToSignIn` now checks the person who first signed in, like the switch (one case in `test/signin.test.ts`, fails without the fix); a mistyped `audit`, `disable.apply`, `disable.protect` or `stepUp.challenge` refuses to start (one case in `test/startup-linking.test.ts`); two decouples of one set at once no longer answer 500 when the loser's write collides, because the retry now recognizes the plugin's own collision error. The existing race test caught that one. The switch test now expects `disabled` when the target is disabled and `notAvailable` for the other cases.
+- Closed after the second and third reviews of the PR 17 head: a switched session follows the person who first signed in. A disabled first signer ends it on the next request. A minor first signer can't change hats, switch onward, link, unlink, list, decouple, approve (`approveLink`, `linkAccounts` with `approve`, the admin form), or read and delete rows through the collections, and `accountToSignIn` refuses; going back to their own account is allowed (three cases in `test/linking.test.ts`, the third checks all three approval paths and fails without the fix, and the older first-signer cases in `test/linking.test.ts` and `test/signin.test.ts` now expect the ended session for a disabled one). Still open: the built-in switch note has no way home for a minor first signer (the API has one). The host's own routes keep working in a minor first signer's switched session, because the plugin doesn't see them. `blocked` and `limit` set to a false value still switch their checks off without a startup error; skipped as low. A throw or a non-false answer from `disable.isDisabled` ends a switched session for good, which fails closed.
 - Gaps skipped: SQL adapters, a host's own transaction through `req`.
+## 2026-12-02: accountToSignIn
+
+Suite: 427 tests before, 446 after.
+
+- New promises: the helper answers only for an approved account in the caller's set, read on every call; it is refused for the caller's own account, without the caller's request and while `blocked` says no; the hat is the target's own and never the caller's; a sensitive hat answers `needsStepUp` with no session; it writes nothing and issues nothing; a refusal carries a reason only, and `signInAnswer` gives a route one answer for all of them; the plugin adds no endpoint for it.
+- Always covered (access, refusals, fail closed), all in `test/signin.test.ts`. Each new table row has a test named "row:" that checks the result is exactly `{ ok: false, reason }`, and an unchanged snapshot of sets, rows, requests, session records, accounts and Payload sessions, with no event and no code challenge:
+  - No caller: "row: without the caller’s own signed-in request it is refused (signIn)", six kinds of call.
+  - Not approved: "row: an account whose row, or the caller’s own, is not approved is refused (notLinked)".
+  - Another set: "row: an account in another set, in no set, or that is no account is refused the same way (notLinked)", nine ids that aren't exact.
+  - Own account: "row: the caller’s own account is refused (sameAccount)", in a switched session too.
+  - Masquerade: "row: while blocked says no, as a host does while masquerading, it is refused (blocked)", four answers, and the action name.
+  - Stale read: "row: the link is read on every call, so an answer never outlives an unlink (notLinked)", on one request object, after an unlink and after a row deleted straight from the database.
+  - Removed hat: "row: the hat is the target account’s own default, and a default it no longer holds falls to the narrowest", three tests, with the caller wearing a wider and a different hat.
+  - Step-up: "row: a sensitive default hat answers needsStepUp with no session, and only the switch, with its code, makes one".
+  - Other accounts: "row: an account the shared link check or Payload’s own login turns away is refused (disabled, notLinkable, locked)".
+  - Hooks: "row: a host hook that throws is a refusal, never a throw".
+  - A route's answer: "row: signInAnswer gives a browser the one same answer for every refusal".
+- Covered, behavior: the yes answer and its `sign-in-account` event with `via` and `hat`; `via` from a switched session; "opens no door".
+- Changed tests: none. The switch's locked and unverified tests in `test/hats.test.ts` now run through the shared `loginBar` and pass as they were.
+- Gaps skipped: `unverified` and `setFull` through the helper (`unverified` is one function shared with the switch, which tests it; `setFull` needs a set already over `maxLinked`, which the shared check's own tests cover); `stepUpWhen` with the helper (it calls the switch's `needsStepUp`, tested there); MongoDB without transactions and SQL (the helper only reads); response timing, which isn't made equal and the README doesn't promise.
+
+## 2026-12-02: listing, unlinking, decoupling, disabling, audit and the step-up challenge
+
+Suite: 319 tests before, 427 after.
+
+- New promises: the refusal table in the README, row for row; unlinking another account needs an approved account, an unapproved set or a controller; a decouple ends every session through the set and leaves the accounts whole; a disable never touches the caller, a protected account or an unapproved invitee; `audit` runs before the commit and a throw refuses; a switch into a disabled account is refused and leaves no session; `stepUp.challenge` fires only when a code is needed and absent; the collections stay closed and disable has no endpoint.
+- Always covered (access, refusals, fail closed), all in `test/accounts.test.ts`, on MongoDB with and without transactions. Each new table row has a test named "row:" that checks status, reason and an unchanged snapshot of sets, rows, requests, session records and accounts:
+  - Any call: "row: any call without a signed-in account in a Hats session is refused (signIn 401)", five functions, three kinds of request.
+  - Any write: "row: any write goes ahead only when blocked answers null (blocked 409)", four answers, plus the action names.
+  - Own listing: "row: listLinkedAccounts for yourself is always open, in a blocked session too".
+  - Listing for `of`: "row: listLinkedAccounts for another account is for a controller only (notAllowed 403)", five not-true answers and the option absent.
+  - Own unlink: "row: unlinkAccount yourself always works, for an account canBeLinked refuses and a disabled one too".
+  - Unlink another: "row: unlinkAccount another (notAllowed 403; an unconfirmed account answers notInSet)", nine ids that aren't exact.
+  - Decouple: "row: decouple (notAllowed 403, notInSet 404)".
+  - Disable: "row: disableAccount and disableAll need canControlAccounts to answer exactly true (notAllowed 403)".
+  - Self: "row: disabling the acting account, or the account the session signed in with, is refused (cannotDisableSelf 403)".
+  - Protected: "row: disabling a protected account is refused (protectedAccount 403)", four answers that aren't `false`.
+  - Invitee: "row: an unapproved invitee in the set is never touched by a disable".
+  - Disabled switch: "row: any switch into a disabled account is refused (disabled 403), with and without a remembered code".
+  - Hooks: "row: a host hook that throws never goes ahead (audit auditFailed 500, apply failed 500, blocked 409)".
+  - The `requestLink`, `linkTrusted` and `notAvailable` rows keep their tests in `test/linking.test.ts`.
+- Covered, behavior: disable calls `apply` once per account, ends sessions and skips disabled accounts; `decouple` on both disables; `dryRun`; `disableOff`; the challenge with a code absent, wrong, good, remembered per account and per set; `verify` gets `hat`; audit entries for each action; "the new functions open no door".
+- Covered, races with a real overlap: "at the same moment" (a confirmation against a decouple with writes held until both read, then a plain overlap; two unlinks and two decouples five times each; a disable between a switch's checks and its session record; an account approved into a set during `disableAll`); `apply` failing on the second account, then a rerun.
+- Changed tests: none of the 319 earlier tests needed a new expectation for the unlink rule; the endpoint list in `test/linking.test.ts` gained the two new endpoints.
+- Gaps skipped: SQL adapters and a host transaction on `req` (as in the entry below); an unlink racing an approval, and a `disableAll` racing an approver in the admin (the trusted-link version of that race is covered, and both go through the same row write); the admin account page's Unlink button against the tighter rule in a browser (the endpoint's answer is covered, and the page shows the server's reason).
 
 ## 2026-12-02: the shared link check, linkTrusted, canBeLinked, blocked's action
 

@@ -1,7 +1,7 @@
 import { commitTransaction, createLocalReq, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
 
 import { exactlyTrue } from './access.js'
-import { asPlugin, DISSOLVING, hatsOptions, idOf, relId, removeWhere, tell, unmarked, withMark } from './state.js'
+import { asPlugin, AuditFailed, DISSOLVING, hatsOptions, idOf, relId, removeWhere, tell, unmarked, withMark, writeAudit } from './state.js'
 import { LINKS, MEMBERS, type HatsUser, type Refusal, type ResolvedHatsOptions } from './types.js'
 
 export type MemberRow = { id: string | number; link: unknown; user: unknown; status: string; confirmedAt?: string | null; approvedAt?: string | null; approvedBy?: unknown }
@@ -105,6 +105,19 @@ export async function checkLink(
  */
 export const overFull = async (payload: Payload, opts: ResolvedHatsOptions, set: string, req?: PayloadRequest) => (await rowsOf(payload, set, req)).length > opts.maxLinked
 
+/**
+ * Whether a set is still there after a write into it: its record exists and, when `member` is given, that account
+ * still has its row in it. A set dissolved, or left by the account the link hangs on, while a link was being written
+ * makes this false, and the writer takes its own rows back.
+ */
+export async function setStands(payload: Payload, set: string, member: string | null, req?: PayloadRequest) {
+  const doc = await payload.findByID({ collection: LINKS as never, id: set, depth: 0, overrideAccess: true, disableErrors: true, req })
+  if (!doc) return false
+  if (member === null) return true
+  const row = await rowOf(payload, member, req)
+  return Boolean(row && idOf(row.link) === set)
+}
+
 /** Thrown by `linkTrusted` when it refuses. `reason` is stable; the message is for logs, never for people. */
 export class HatsRefusal extends Error {
   readonly reason: string
@@ -138,7 +151,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * skips it: different accounts, none in another set, none disabled, each passing `canBeLinked`, and the set within
  * `maxLinked`. Accounts already in one set together keep that set, and the others join it; rows still waiting there
  * become approved. A refusal is thrown as a `HatsRefusal` (`tooFew`, `unknownAccount`, `sameAccount`,
- * `alreadyLinked`, `disabled`, `notLinkable`, `setFull`, or `failed` when a write didn't go through), and nothing is
+ * `alreadyLinked`, `disabled`, `notLinkable`, `setFull`, `auditFailed` when the host's `audit` hook didn't take an
+ * entry, or `failed` when a write didn't go through), and nothing is
  * left changed: with a transaction the writes are rolled back, and without one the rows this call made are removed.
  */
 export async function linkTrusted(payload: Payload, input: LinkTrustedInput): Promise<LinkTrustedResult> {
@@ -212,6 +226,9 @@ export async function linkTrusted(payload: Payload, input: LinkTrustedInput): Pr
         return link
       })
       if (await overFull(payload, opts, link, req)) throw OVER
+      // The set was dissolved while this was being written: the next round reads again and starts from what is true now.
+      if (!(await setStands(payload, link, null, req))) throw new Error('Hats: the set was dissolved while a trusted link was being written')
+      await writeAudit(payload, req, ids.map((account) => ({ action: 'linked-trusted' as const, actor: by, account, via: null, hat: null, reason: null })))
       if (started) await commitTransaction(req)
       await tell(payload, req, { type: 'linked-trusted', payload, link, accounts: ids, by })
       return { ok: true, set: link, accounts: ids }
@@ -224,6 +241,7 @@ export async function linkTrusted(payload: Payload, input: LinkTrustedInput): Pr
           }),
         ).catch((err) => payload.logger.warn({ err }, 'Hats: a trusted link that failed left rows behind'))
       if (error === OVER) throw new HatsRefusal('setFull', 400, 'Hats: linkTrusted refused (setFull).')
+      if (error instanceof AuditFailed) throw new HatsRefusal('auditFailed', 500, 'Hats: linkTrusted was not recorded by the audit hook, so nothing was linked.')
       if (error instanceof HatsRefusal) throw error
       // A write was refused, most often because someone linked one of these accounts a moment ago. The next round
       // reads everything again, so the answer names what is true now.

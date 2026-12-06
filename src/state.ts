@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 
 import type { Payload, PayloadRequest, Where } from 'payload'
 
-import type { HatsEvent, HatsState, HatsUser, ResolvedHatsOptions } from './types.js'
+import type { AuditEntry, HatsEvent, HatsState, HatsUser, ResolvedHatsOptions } from './types.js'
 
 const KEY = '_hats'
 
@@ -410,6 +410,32 @@ async function send(payload: Payload, req: PayloadRequest | undefined, event: Ha
     if ((await Promise.race([run, late])) === 'late') payload.logger.warn({ msg: `Hats: an onEvent handler on ${event.type} is still running; the plugin didn't wait for it` })
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/** Thrown when the host's `audit` hook didn't take an entry. The change it was for must not be committed. */
+export class AuditFailed extends Error {
+  constructor() {
+    super('Hats: the audit hook did not take an entry')
+    this.name = 'AuditFailed'
+  }
+}
+
+/**
+ * Gives the host's `audit` hook its entries, one at a time, awaited, with the plugin's marks off. Called after the
+ * writes and before they are committed. A hook that throws stops the call with `AuditFailed`; it is logged by its
+ * error's name only, since a message can carry what the entry was about. Without the hook this does nothing.
+ */
+export async function writeAudit(payload: Payload, req: PayloadRequest, entries: Omit<AuditEntry, 'req'>[]) {
+  const audit = hatsOptions(payload).audit
+  if (typeof audit !== 'function') return
+  for (const entry of entries) {
+    try {
+      await unmarked(req, () => audit({ ...entry, req }))
+    } catch (error) {
+      payload.logger.error({ msg: `Hats: the audit hook failed on ${entry.action} (${safeName(error)})` })
+      throw new AuditFailed()
+    }
   }
 }
 

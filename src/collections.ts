@@ -1,7 +1,7 @@
 import { APIError, validations, type CollectionConfig, type PayloadRequest, type Validate } from 'payload'
 
 import { exactlyTrue } from './access.js'
-import { approvalRefusal, isApprover } from './approval.js'
+import { approvalRefusal, firstSignerStands, isApprover } from './approval.js'
 import { checkLink, loadAccount } from './linking.js'
 import { dissolveIfAlone, revokeSessions } from './sessions.js'
 import { holdEvents, idOf, isDissolving, isInternal, ownHook, tell } from './state.js'
@@ -31,7 +31,9 @@ const approver = isApprover
 const HOOK_STATUS = { notApprover: 403, ownSet: 403, setFull: 400 } as const
 
 export function hatCollections(opts: ResolvedHatsOptions, sql: boolean): CollectionConfig[] {
-  const canApprove = ({ req }: { req: PayloadRequest }) => approver(opts, req)
+  // Reading, updating and deleting rows also need the first signer to stand, so a switched session can't do through the
+  // collections what the plugin's own endpoints refuse it.
+  const canApprove = async ({ req }: { req: PayloadRequest }) => (await approver(opts, req)) && (await firstSignerStands(opts, req))
   const never = () => false
 
   const links: CollectionConfig = {

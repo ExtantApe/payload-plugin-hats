@@ -3,7 +3,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, createLocalReq, getPayload, type Endpoint, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { approveLink, getLinkedSet, hats, HatsRefusal, LINKS, linkAccounts, linkTrusted, MEMBERS, REQUESTS, requestLink, SESSIONS, switchSession, type HatsAction, type HatsEvent, type HatsUser } from '../src/index.js'
+import { approveLink, decouple, getLinkedSet, hats, HatsRefusal, LINKS, linkAccounts, linkTrusted, listLinkedAccounts, MEMBERS, REQUESTS, requestLink, SESSIONS, switchSession, unlinkAccount, type HatsAction, type HatsEvent, type HatsUser } from '../src/index.js'
 import { asPlugin, hatsOptions, linkWorkSettled } from '../src/state.js'
 
 /**
@@ -406,7 +406,7 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
       const set = await setOf([a, b])
       const paths = (payload.config.endpoints as Endpoint[]).map((e) => `${e.method} ${e.path}`).filter((p) => p.includes('/hats')).sort()
       expect(JSON.stringify(payload.config.endpoints).toLowerCase()).not.toContain('trusted')
-      expect(paths).toEqual(['get /hats', 'get /hats/confirm', 'post /hats/confirm', 'post /hats/link', 'post /hats/switch', 'post /hats/unlink'])
+      expect(paths).toEqual(['get /hats', 'get /hats/accounts', 'get /hats/confirm', 'post /hats/confirm', 'post /hats/decouple', 'post /hats/link', 'post /hats/switch', 'post /hats/unlink'])
       const c = await make()
       const before = await snap()
       const user = { ...admin, collection: 'users' } as never
@@ -497,7 +497,8 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
           await flag(side === 'from' ? a : b, data)
           const req = await reqAs(a, '/hats/switch', {}, token)
           const before = await snap()
-          expect(await switchSession(req, { account: b.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
+          // A disabled target is named: a disabled account answers `disabled` wherever it is met.
+          expect(await switchSession(req, { account: b.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'disabled' in data && side === 'to' ? 'disabled' : 'notAvailable' })
           expect(await snap()).toEqual(before)
         }
       }
@@ -512,7 +513,76 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
         await flag(a, data)
         const req = await reqAs(b, '/hats/switch', {}, first.token!)
         const before = await snap()
-        expect(await switchSession(req, { account: c.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
+        // A minor first signer is refused (notAvailable). A disabled one has ended the switched session, so it is signIn (401).
+        expect(await switchSession(req, { account: c.id, hat: 'member' })).toMatchObject('minor' in data ? { ok: false, status: 403, reason: 'notAvailable' } : { ok: false, status: 401, reason: 'signIn' })
+        if ('minor' in data) expect(await snap()).toEqual(before)
+      }
+    })
+
+    it('a switched session cannot change hats once the person who first signed in is a minor, and a disabled first signer ends the session', async () => {
+      for (const data of [{ minor: true }, { disabled: true }] as const) {
+        const a = await make(), b = await make()
+        await setOf([a, b])
+        const first = await call('/hats/switch', a, { account: b.id, hat: 'member' }, await login(a))
+        expect(first.status).toBe(200)
+        await flag(a, data)
+        const req = await reqAs(b, '/hats/switch', {}, first.token!)
+        if ('minor' in data) {
+          const before = await snap()
+          expect(await switchSession(req, { hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
+          expect(await snap()).toEqual(before)
+        } else {
+          // A disabled first signer: the next request signs the switched session out, and nothing can be done with it.
+          const after = await call('/hats/switch', b, { hat: 'member' }, first.token!)
+          expect(after.status).toBe(401)
+        }
+      }
+    })
+
+    it('a minor first signer gets nothing from the plugin’s own endpoints in a switched session, except the way back to their own account', async () => {
+      const [a, b, c] = [await make(), await make(), await make()]
+      await setOf([a, b, c])
+      const first = await call('/hats/switch', a, { account: b.id, hat: 'member' }, await login(a))
+      expect(first.status).toBe(200)
+      await flag(a, { minor: true })
+      const req = await reqAs(b, '/hats/switch', {}, first.token!)
+      const before = await snap()
+      const no = { ok: false, status: 403, reason: 'notAvailable' }
+      expect(await requestLink(req, { email: c.email })).toMatchObject(no)
+      expect(await listLinkedAccounts(req)).toMatchObject(no)
+      expect(await unlinkAccount(req, { account: c.id })).toMatchObject(no)
+      expect(await decouple(req)).toMatchObject(no)
+      await linkWorkSettled()
+      expect(mail).toEqual([])
+      expect(await snap()).toEqual(before)
+      // Back to the account they signed in with is allowed, so they are never stuck in the other person's session.
+      expect(await switchSession(req, { account: a.id, hat: 'member' })).toMatchObject({ ok: true })
+    })
+
+    it('a minor or disabled first signer approves, reads and deletes nothing in a switched session: approveLink, linkAccounts that approves and the collections all refuse', async () => {
+      for (const data of [{ minor: true }, { disabled: true }] as const) {
+        const [a, ap, x, y] = [await make(), await make({ approver: true }), await make(), await make()]
+        await setOf([a, ap])
+        await setOf([x, y], 'confirmed')
+        const first = await call('/hats/switch', a, { account: ap.id, hat: 'member' }, await login(a))
+        expect(first.status).toBe(200)
+        await flag(a, data)
+        const req = await reqAs(ap, '/hats/switch', {}, first.token!)
+        const before = await snap()
+        expect(await approveLink(req, { account: y.id })).toMatchObject({ ok: false, status: 403, reason: 'notApprover' })
+        expect(await linkAccounts(req, { account: y.id, with: x.id, approve: true })).toMatchObject({ ok: false, status: 403, reason: 'notApprover' })
+        const row = (await rowFor(y))!
+        const user = await whoIs(first.token!)
+        const error = await refusal(() => payload.update({ collection: MEMBERS as never, id: row.id as string, data: { status: 'approved' } as never, user: user as never, overrideAccess: false }))
+        expect(error).toMatchObject({ status: 403 })
+        expect((await rowFor(y))?.status).toBe('confirmed')
+        // Reading and deleting rows through the collections is refused too, not only approving.
+        const asThem = { user: user as never, overrideAccess: false }
+        expect(await refusal(() => payload.find({ collection: MEMBERS as never, ...asThem }))).toMatchObject({ status: 403 })
+        expect(await refusal(() => payload.find({ collection: LINKS as never, ...asThem }))).toMatchObject({ status: 403 })
+        expect(await refusal(() => payload.delete({ collection: MEMBERS as never, id: row.id as string, ...asThem }))).toMatchObject({ status: 403 })
+        expect(await refusal(() => payload.delete({ collection: MEMBERS as never, where: { id: { equals: row.id } } as never, ...asThem }))).toMatchObject({ status: 403 })
+        expect((await rowFor(y))?.status).toBe('confirmed')
         expect(await snap()).toEqual(before)
       }
     })

@@ -1,5 +1,6 @@
 import type { PayloadRequest, CollectionAfterChangeHook, CollectionAfterDeleteHook, CollectionAfterLogoutHook, Config, Plugin, Where } from 'payload'
 
+import { runDecouple, runDisable, runList, runUnlink, type DecoupleResult, type DisableInput, type DisableResult, type LinkedAccount, type LinkedAccountsResult, type UnlinkResult } from './accounts.js'
 import { hatCollections } from './collections.js'
 import { hatEndpoints, runRequestLink, runSwitch, type LinkRequestResult, type SwitchInput, type SwitchResult } from './endpoints.js'
 import { revokeSessions, wrapStrategies } from './sessions.js'
@@ -13,7 +14,9 @@ export { applyHat, cleanupSessions, revokeSessions } from './sessions.js'
 export { LINKS, MEMBERS, REQUESTS, SESSIONS } from './types.js'
 export { getLinkedSet, HatsRefusal, linkTrusted } from './linking.js'
 export type { LinkedSet, LinkTrustedInput, LinkTrustedResult } from './linking.js'
-export type { LinkRequestResult, SwitchInput, SwitchResult }
+export { accountToSignIn, signInAnswer } from './signin.js'
+export type { AccountToSignInOptions, AccountToSignInResult, SignInAnswer } from './signin.js'
+export type { DecoupleResult, DisableInput, DisableResult, LinkedAccount, LinkedAccountsResult, LinkRequestResult, SwitchInput, SwitchResult, UnlinkResult }
 export { approveLink, checkLinks, linkAccounts } from './link.js'
 export type { ApproveInput, LinkCheck, LinkInput, LinkProblem, LinkReason, LinkResult, LinkRowStatus } from './link.js'
 
@@ -35,7 +38,38 @@ export const switchSession = (req: PayloadRequest, input: { account?: string | n
  * route should answer 202 with the same words every time.
  */
 export const requestLink = (req: PayloadRequest, input: { email: string }): Promise<LinkRequestResult> => runRequestLink(req, input)
-export type { Hat, HatsAction, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, Refusal, StepUpContext } from './types.js'
+
+/**
+ * The linked accounts of the signed-in account, as it may see them: itself and the approved accounts. An account
+ * still waiting is left out. Listing your own set is always open, in a read-only session too. With `of`, a controller
+ * (`canControlAccounts`) reads another account's set, every row with its status. It acts only for `req.user`.
+ */
+export const listLinkedAccounts = (req: PayloadRequest, input: { of?: string | number } = {}): Promise<LinkedAccountsResult> => runList(req, input)
+
+/**
+ * Take one account out of its set, from a site's own route. It runs the same code as `POST /api/hats/unlink`. Your
+ * own account can always leave. Another account needs an approved account in the same set, or any account in it
+ * while nobody is approved yet, or a controller. It acts only for `req.user` and never throws for a refusal.
+ */
+export const unlinkAccount = (req: PayloadRequest, input: { account?: string | number } = {}): Promise<UnlinkResult> => runUnlink(req, input)
+
+/**
+ * Dissolve the whole set an account is in (default: the signed-in account's). Every account stays whole, and every
+ * session switched through the set ends. For an approved account in that set, or a controller. It runs the same code
+ * as `POST /api/hats/decouple`, acts only for `req.user` and never throws for a refusal.
+ */
+export const decouple = (req: PayloadRequest, input: { account?: string | number } = {}): Promise<DecoupleResult> => runDecouple(req, input)
+
+/**
+ * Disable one account, through the host's `disable.apply`. For a controller only, and never the account the caller
+ * is signed in with or a protected one. The plugin adds no endpoint for it: call it from your own admin route.
+ * `dryRun: true` runs every check and writes nothing. It acts only for `req.user` and never throws for a refusal.
+ */
+export const disableAccount = (req: PayloadRequest, input: DisableInput): Promise<DisableResult> => runDisable(req, input, false)
+
+/** Disable every approved account in `account`'s set, with the same rules as `disableAccount`. An account still waiting in the set is never touched. */
+export const disableAll = (req: PayloadRequest, input: DisableInput): Promise<DisableResult> => runDisable(req, input, true)
+export type { AuditEntry, Hat, HatsAction, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, Refusal, StepUpContext } from './types.js'
 
 /**
  * Hats for Payload. One person can link up to `maxLinked` accounts and switch between them, and an account that
@@ -64,6 +98,11 @@ export const hats =
     if (opts.stepUp && opts.stepUp.rememberPer !== undefined && !REMEMBER_PER.includes(opts.stepUp.rememberPer)) throw new Error("hats: stepUp.rememberPer must be 'account', 'set' or 'hat'.")
     if (opts.canBeLinked !== undefined && typeof opts.canBeLinked !== 'function') throw new Error('hats: canBeLinked must be a function. A mistyped value would leave the check off.')
     if (opts.disable !== undefined && (typeof opts.disable !== 'object' || opts.disable === null || typeof opts.disable.isDisabled !== 'function')) throw new Error('hats: disable must be an object with an isDisabled function. A mistyped value would leave the check off.')
+    // Each of these changes what is allowed or recorded. A mistyped one would be skipped without a word, so it stops the start.
+    if (opts.audit !== undefined && typeof opts.audit !== 'function') throw new Error('hats: audit must be a function. A mistyped value would leave changes unrecorded.')
+    if (opts.disable?.protect !== undefined && typeof opts.disable.protect !== 'function') throw new Error('hats: disable.protect must be a function. A mistyped value would leave every account open to a disable.')
+    if (opts.disable?.apply !== undefined && typeof opts.disable.apply !== 'function') throw new Error('hats: disable.apply must be a function. A mistyped value would disable nothing.')
+    if (opts.stepUp?.challenge !== undefined && typeof opts.stepUp.challenge !== 'function') throw new Error('hats: stepUp.challenge must be a function. A mistyped value would send no code.')
     const users = (config.collections ?? []).find((c) => c.slug === opts.users)
     if (!users?.auth) throw new Error(`hats: no auth collection "${opts.users}".`)
     if (typeof users.auth === 'object' && users.auth.useSessions === false) throw new Error('hats: needs Payload sessions; remove auth.useSessions: false.')

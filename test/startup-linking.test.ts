@@ -16,6 +16,17 @@ describe('startup: linking hooks', () => {
       expect(start({ disable: bad }), JSON.stringify(bad)).toThrow(/disable must be an object with an isDisabled function/)
   })
 
+  it('refuses an audit, disable.protect, disable.apply or stepUp.challenge that is present and not a function', () => {
+    const bads = [true, false, null, 0, 'yes', {}, []]
+    const ok = { isDisabled: () => false }
+    for (const bad of bads) {
+      expect(start({ audit: bad }), `audit ${JSON.stringify(bad)}`).toThrow(/audit must be a function/)
+      expect(start({ disable: { ...ok, protect: bad } }), `protect ${JSON.stringify(bad)}`).toThrow(/disable.protect must be a function/)
+      expect(start({ disable: { ...ok, apply: bad } }), `apply ${JSON.stringify(bad)}`).toThrow(/disable.apply must be a function/)
+      expect(start({ stepUp: { challenge: bad } }), `challenge ${JSON.stringify(bad)}`).toThrow(/stepUp.challenge must be a function/)
+    }
+  })
+
   it('passes the check with real functions and with neither option', () => {
     const noUsers = /no auth collection/
     expect(start({}), 'neither').toThrow(noUsers)

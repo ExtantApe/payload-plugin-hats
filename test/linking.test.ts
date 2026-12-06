@@ -558,6 +558,27 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
       // Back to the account they signed in with is allowed, so they are never stuck in the other person's session.
       expect(await switchSession(req, { account: a.id, hat: 'member' })).toMatchObject({ ok: true })
     })
+
+    it('a minor or disabled first signer approves nothing in a switched session: approveLink, linkAccounts that approves and the admin form all refuse', async () => {
+      for (const data of [{ minor: true }, { disabled: true }] as const) {
+        const [a, ap, x, y] = [await make(), await make({ approver: true }), await make(), await make()]
+        await setOf([a, ap])
+        await setOf([x, y], 'confirmed')
+        const first = await call('/hats/switch', a, { account: ap.id, hat: 'member' }, await login(a))
+        expect(first.status).toBe(200)
+        await flag(a, data)
+        const req = await reqAs(ap, '/hats/switch', {}, first.token!)
+        const before = await snap()
+        expect(await approveLink(req, { account: y.id })).toMatchObject({ ok: false, status: 403, reason: 'notApprover' })
+        expect(await linkAccounts(req, { account: y.id, with: x.id, approve: true })).toMatchObject({ ok: false, status: 403, reason: 'notApprover' })
+        const row = (await rowFor(y))!
+        const user = await whoIs(first.token!)
+        const error = await refusal(() => payload.update({ collection: MEMBERS as never, id: row.id as string, data: { status: 'approved' } as never, user: user as never, overrideAccess: false }))
+        expect(error).toMatchObject({ status: 403 })
+        expect((await rowFor(y))?.status).toBe('confirmed')
+        expect(await snap()).toEqual(before)
+      }
+    })
   })
 
   it('row: a host hook that throws never lets a link through (blocked 409, canBeLinked notLinkable, isDisabled disabled)', async () => {

@@ -1,7 +1,7 @@
 import { APIError, type Payload, type PayloadRequest } from 'payload'
 
 import { actor, blockedReason, loginBar, refuse } from './endpoints.js'
-import { checkLink, exactId, loadAccount } from './linking.js'
+import { checkLink, disabledState, exactId, loadAccount, mayBeLinked } from './linking.js'
 import { isOffered, sessionBySid, sharedLink, wornHat } from './sessions.js'
 import { tell } from './state.js'
 import { needsStepUp, remembered } from './stepup.js'
@@ -87,6 +87,12 @@ async function core(payload: Payload, accountId: unknown, options: AccountToSign
     // A row that moved between the two reads: no longer the link that was read.
     if (check.reason === 'alreadyLinked') notLinked()
     refuse(check.message, check.status, check.reason)
+  }
+  // The person who first signed in is held to the same checks as the switch holds them to: if they have become a minor
+  // or been disabled since, nothing is offered on their session.
+  if (to !== me && String(person) !== me) {
+    const first = await loadAccount(payload, String(person), req)
+    if (!first || (await disabledState(opts, req!, first)) !== 'no' || !(await mayBeLinked(opts, req!, first))) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
   }
   const bar = loginBar(payload, opts, target!)
   if (bar === 'locked') refuse('That account is locked. Try again later.', 403, 'locked')

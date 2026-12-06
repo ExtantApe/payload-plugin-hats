@@ -181,6 +181,20 @@ describe('accountToSignIn', () => {
     expect(asked().at(-1)).toMatchObject({ from: b.id, account: c.id, via: a.id, hat: 'member' })
   })
 
+  it('row: a person who first signed in and has since become a minor or been disabled is refused (notAvailable), and nothing changes', async () => {
+    for (const data of [{ minor: true }, { disabled: true }] as const) {
+      const [a, b, c] = [await make(), await make(), await make()]
+      await setOf([a, b, c])
+      const into = await switchTo(a, await login(a), { account: b.id, hat: 'member' })
+      expect(into.ok).toBe(true)
+      await payload.update({ collection: 'users', id: a.id, data: data as never, overrideAccess: true })
+      const req = await reqAs(b, into.token!)
+      const before = await snap()
+      expect(await accountToSignIn(payload, c.id, { req })).toMatchObject({ ok: false, reason: 'notAvailable' })
+      expect(await snap()).toEqual(before)
+    }
+  })
+
   it('row: without the caller’s own signed-in request it is refused (signIn), and nothing changes', async () => {
     const [a, b] = [await make(), await make()]
     await setOf([a, b])

@@ -98,6 +98,11 @@ export const hats =
     if (opts.stepUp && opts.stepUp.rememberPer !== undefined && !REMEMBER_PER.includes(opts.stepUp.rememberPer)) throw new Error("hats: stepUp.rememberPer must be 'account', 'set' or 'hat'.")
     if (opts.canBeLinked !== undefined && typeof opts.canBeLinked !== 'function') throw new Error('hats: canBeLinked must be a function. A mistyped value would leave the check off.')
     if (opts.disable !== undefined && (typeof opts.disable !== 'object' || opts.disable === null || typeof opts.disable.isDisabled !== 'function')) throw new Error('hats: disable must be an object with an isDisabled function. A mistyped value would leave the check off.')
+    // Each of these changes what is allowed or recorded. A mistyped one would be skipped without a word, so it stops the start.
+    if (opts.audit !== undefined && typeof opts.audit !== 'function') throw new Error('hats: audit must be a function. A mistyped value would leave changes unrecorded.')
+    if (opts.disable?.protect !== undefined && typeof opts.disable.protect !== 'function') throw new Error('hats: disable.protect must be a function. A mistyped value would leave every account open to a disable.')
+    if (opts.disable?.apply !== undefined && typeof opts.disable.apply !== 'function') throw new Error('hats: disable.apply must be a function. A mistyped value would disable nothing.')
+    if (opts.stepUp?.challenge !== undefined && typeof opts.stepUp.challenge !== 'function') throw new Error('hats: stepUp.challenge must be a function. A mistyped value would send no code.')
     const users = (config.collections ?? []).find((c) => c.slug === opts.users)
     if (!users?.auth) throw new Error(`hats: no auth collection "${opts.users}".`)
     if (typeof users.auth === 'object' && users.auth.useSessions === false) throw new Error('hats: needs Payload sessions; remove auth.useSessions: false.')

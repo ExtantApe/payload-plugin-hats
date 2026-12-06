@@ -497,7 +497,8 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
           await flag(side === 'from' ? a : b, data)
           const req = await reqAs(a, '/hats/switch', {}, token)
           const before = await snap()
-          expect(await switchSession(req, { account: b.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
+          // A disabled target is named: a disabled account answers `disabled` wherever it is met.
+          expect(await switchSession(req, { account: b.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'disabled' in data && side === 'to' ? 'disabled' : 'notAvailable' })
           expect(await snap()).toEqual(before)
         }
       }

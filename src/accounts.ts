@@ -4,7 +4,7 @@ import { exactlyTrue } from './access.js'
 import { actor, asResult, blockedReason, labelOf, refuse } from './endpoints.js'
 import { disabledState, exactId, loadAccount, rowOf, rowsOf, type MemberRow } from './linking.js'
 import { revokeSessions } from './sessions.js'
-import { asPlugin, AuditFailed, DISSOLVING, idOf, removeWhere, safeName, tell, unmarked, withMark, writeAudit } from './state.js'
+import { asPlugin, AuditFailed, COLLIDED, DISSOLVING, idOf, removeWhere, safeName, tell, unmarked, withMark, writeAudit } from './state.js'
 import { LINKS, MEMBERS, type HatsUser, type Refusal, type ResolvedHatsOptions } from './types.js'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -29,8 +29,10 @@ export async function mayControl(opts: ResolvedHatsOptions, req: PayloadRequest)
  * never retried: it fails the call, so a change that didn't finish is never reported as done.
  */
 const collided = (error: unknown) => {
-  const e = error as { code?: unknown; hasErrorLabel?: (label: string) => boolean } | null
+  const e = error as { code?: unknown; message?: unknown; hasErrorLabel?: (label: string) => boolean } | null
   try {
+    // A plugin write that lost to another change to the same set already says so (state.ts renames the database's own error to COLLIDED).
+    if (e && e.message === COLLIDED) return true
     // MongoDB's write conflict, and the serialization failure SQL databases report.
     return Boolean(e && (e.code === 112 || e.code === '40001' || e.hasErrorLabel?.('TransientTransactionError')))
   } catch {

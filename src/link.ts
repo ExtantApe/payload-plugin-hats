@@ -2,12 +2,13 @@ import type { Payload, PayloadRequest } from 'payload'
 
 import { blockedBy, CANT_CHECK } from './access.js'
 import { approvalRefusal } from './approval.js'
+import { checkLink } from './linking.js'
 import { exactId, labelOf, loadUser, members, membershipOf } from './endpoints.js'
 import { asPlugin, DISSOLVING, hatsOptions, idOf, newToken, relId, removeWhere, serial, tell, withMark } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, type HatsEvent, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 /** Why `linkAccounts` or `approveLink` refused. Each comes with a fixed status; see the README for the table. */
-export type LinkReason = 'linkingOff' | 'blocked' | 'notAccount' | 'sameAccount' | 'otherSet' | 'setFull' | 'notApprover' | 'ownSet' | 'notConfirmed' | 'failed'
+export type LinkReason = 'linkingOff' | 'blocked' | 'notAccount' | 'sameAccount' | 'otherSet' | 'setFull' | 'notApprover' | 'ownSet' | 'notConfirmed' | 'disabled' | 'notLinkable' | 'failed'
 
 export type LinkRowStatus = 'requested' | 'confirmed' | 'approved'
 
@@ -41,7 +42,7 @@ class Refused extends Error {
     super(result.reason)
   }
 }
-const STATUS: Record<LinkReason, number> = { linkingOff: 409, blocked: 409, notAccount: 404, sameAccount: 400, otherSet: 409, setFull: 409, notApprover: 403, ownSet: 403, notConfirmed: 409, failed: 500 }
+const STATUS: Record<LinkReason, number> = { linkingOff: 409, blocked: 409, notAccount: 404, sameAccount: 400, otherSet: 409, setFull: 409, notApprover: 403, ownSet: 403, notConfirmed: 409, disabled: 403, notLinkable: 403, failed: 500 }
 const refusal = (reason: LinkReason, message: string): Refusal => ({ ok: false, status: STATUS[reason], reason, message })
 const refuse = (reason: LinkReason, message: string): never => {
   throw new Refused(refusal(reason, message))
@@ -65,6 +66,16 @@ const MESSAGES = {
   undoFailed: 'Linking didn’t work, and undoing it didn’t finish either, so these accounts may still be linked. Check them before trying again.',
 }
 const setFullMessage = (opts: ResolvedHatsOptions) => `A set can hold at most ${opts.maxLinked} accounts.`
+/**
+ * The shared `checkLink` (the one the endpoints and `linkTrusted` run), turned into this file's refusals, so a server
+ * link or approval can't get past `canBeLinked` or `disable.isDisabled` that a person's own request would meet.
+ */
+async function sharedCheck(req: PayloadRequest, opts: ResolvedHatsOptions, args: Parameters<typeof checkLink>[2]) {
+  const check = await checkLink(req.payload, opts, args)
+  if (check.ok) return
+  const reason: LinkReason = check.reason === 'alreadyLinked' ? 'otherSet' : check.reason
+  refuse(reason, reason === 'setFull' ? setFullMessage(opts) : check.message)
+}
 const RANK: Record<LinkRowStatus, number> = { requested: 0, confirmed: 1, approved: 2 }
 
 /** Runs a server link, turning every refusal and every unexpected error into a result. Never throws. */
@@ -138,7 +149,7 @@ async function gate(req: PayloadRequest, opts: ResolvedHatsOptions) {
   if (!opts.canApproveLinks) refuse('linkingOff', MESSAGES.linkingOff)
   if (opts.blocked) {
     const ask = opts.blocked
-    const why = await blockedBy(() => ask(req))
+    const why = await blockedBy(() => ask(req, { action: 'link' }))
     if (why !== null) refuse('blocked', why === CANT_CHECK ? MESSAGES.cantCheck : why)
   }
 }
@@ -220,6 +231,9 @@ async function approveRow(req: PayloadRequest, opts: ResolvedHatsOptions, row: R
   const link = idOf(row.link)
   const refused = await approvalRefusal(req, opts, { link, approving: 1, except: String(row.id) })
   if (refused) refuse(refused.reason, refused.message)
+  const member = await loadUser(req, idOf(row.user))
+  if (!member) refuse('notAccount', MESSAGES.notAccount)
+  await sharedCheck(req, opts, { req, set: link, members: [member!], joining: [], count: 'approved' })
   const by = actingId(req, opts)!
   const had = await txState(req)
   await serial(req, () =>
@@ -269,6 +283,7 @@ async function linkCore(req: PayloadRequest, input: LinkInput): Promise<LinkResu
   }
 
   const adding = existing ? 1 : 2
+  await sharedCheck(req, opts, { req, set: existing, members: existing ? [other] : [], joining: existing ? [account] : [account, other] })
   // Rows of every status count, so a set written by hand past the limit is never added to.
   if (existing && (await members(req, existing)).length + adding > opts.maxLinked) refuse('setFull', setFullMessage(opts))
   if (approve) {

@@ -1,7 +1,7 @@
 import type { PayloadRequest, CollectionAfterChangeHook, CollectionAfterDeleteHook, CollectionAfterLogoutHook, Config, Plugin, Where } from 'payload'
 
 import { hatCollections } from './collections.js'
-import { hatEndpoints, runSwitch, type SwitchInput, type SwitchResult } from './endpoints.js'
+import { hatEndpoints, runRequestLink, runSwitch, type LinkRequestResult, type SwitchInput, type SwitchResult } from './endpoints.js'
 import { revokeSessions, wrapStrategies } from './sessions.js'
 import { REMEMBER_PER } from './stepup.js'
 import { asPlugin, changeWhere, holdEvents, newToken, ownHook, relId, removeWhere, serial, unmarkForeignHooks, watchTransactions } from './state.js'
@@ -11,7 +11,9 @@ export { hatsStateOf } from './state.js'
 export { rememberKey, rememberedAt } from './stepup.js'
 export { applyHat, cleanupSessions, revokeSessions } from './sessions.js'
 export { LINKS, MEMBERS, REQUESTS, SESSIONS } from './types.js'
-export type { SwitchInput, SwitchResult }
+export { getLinkedSet, HatsRefusal, linkTrusted } from './linking.js'
+export type { LinkedSet, LinkTrustedInput, LinkTrustedResult } from './linking.js'
+export type { LinkRequestResult, SwitchInput, SwitchResult }
 export { approveLink, checkLinks, linkAccounts } from './link.js'
 export type { ApproveInput, LinkCheck, LinkInput, LinkProblem, LinkReason, LinkResult, LinkRowStatus } from './link.js'
 
@@ -25,7 +27,15 @@ export type { ApproveInput, LinkCheck, LinkInput, LinkProblem, LinkReason, LinkR
  * from a GET: a GET can be started by a link on another site, and `SameSite=Lax` still sends the sign-in cookie on it.
  */
 export const switchSession = (req: PayloadRequest, input: { account?: string | number | null; hat?: string; code?: string }): Promise<SwitchResult> => runSwitch(req, input)
-export type { Hat, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, StepUpContext } from './types.js'
+
+/**
+ * Ask to link the signed-in account with the account at `email`, from a site's own route. It runs the same code as
+ * `POST /api/hats/link`, the fixed answer time included, and has no option that skips a check. It acts only for
+ * `req.user` and never throws for a refusal. `{ ok: true }` means the request was taken, whatever the address: a
+ * route should answer 202 with the same words every time.
+ */
+export const requestLink = (req: PayloadRequest, input: { email: string }): Promise<LinkRequestResult> => runRequestLink(req, input)
+export type { Hat, HatsAction, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, Refusal, StepUpContext } from './types.js'
 
 /**
  * Hats for Payload. One person can link up to `maxLinked` accounts and switch between them, and an account that
@@ -52,6 +62,8 @@ export const hats =
     if (opts.maxLinked < 2) throw new Error('hats: maxLinked must be at least 2.')
     if (typeof opts.linkAnswerMs !== 'number' || !Number.isFinite(opts.linkAnswerMs) || opts.linkAnswerMs < 0 || opts.linkAnswerMs > 2_147_483_647) throw new Error('hats: linkAnswerMs must be a number of milliseconds, from 0 to 2147483647.')
     if (opts.stepUp && opts.stepUp.rememberPer !== undefined && !REMEMBER_PER.includes(opts.stepUp.rememberPer)) throw new Error("hats: stepUp.rememberPer must be 'account', 'set' or 'hat'.")
+    if (opts.canBeLinked !== undefined && typeof opts.canBeLinked !== 'function') throw new Error('hats: canBeLinked must be a function. A mistyped value would leave the check off.')
+    if (opts.disable !== undefined && (typeof opts.disable !== 'object' || opts.disable === null || typeof opts.disable.isDisabled !== 'function')) throw new Error('hats: disable must be an object with an isDisabled function. A mistyped value would leave the check off.')
     const users = (config.collections ?? []).find((c) => c.slug === opts.users)
     if (!users?.auth) throw new Error(`hats: no auth collection "${opts.users}".`)
     if (typeof users.auth === 'object' && users.auth.useSessions === false) throw new Error('hats: needs Payload sessions; remove auth.useSessions: false.')

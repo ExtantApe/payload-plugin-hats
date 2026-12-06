@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest'
+
+import { hats } from '../src/index.js'
+
+/** A mistyped canBeLinked or disable must stop the plugin starting, never leave the check off. */
+const base = { hatsOf: () => [], wear: () => ({}), sendEmail: async () => {} }
+const start = (extra: Record<string, unknown>) => () => hats({ ...base, ...extra } as never)({ collections: [] } as never)
+
+describe('startup: linking hooks', () => {
+  it('refuses a canBeLinked that is present and not a function', () => {
+    for (const bad of [true, false, null, 0, 1, 'yes', '', {}, []]) expect(start({ canBeLinked: bad }), JSON.stringify(bad)).toThrow(/canBeLinked must be a function/)
+  })
+
+  it('refuses a disable that is present and has no isDisabled function', () => {
+    for (const bad of [true, false, null, 0, 'yes', [], {}, { isDisabled: true }, { isDisabled: 'x' }, { isdisabled: () => false }])
+      expect(start({ disable: bad }), JSON.stringify(bad)).toThrow(/disable must be an object with an isDisabled function/)
+  })
+
+  it('passes the check with real functions and with neither option', () => {
+    const noUsers = /no auth collection/
+    expect(start({}), 'neither').toThrow(noUsers)
+    expect(start({ canBeLinked: () => true }), 'canBeLinked').toThrow(noUsers)
+    expect(start({ disable: { isDisabled: () => false } }), 'disable').toThrow(noUsers)
+  })
+})

@@ -1,6 +1,8 @@
 import { APIError, validations, type CollectionConfig, type PayloadRequest, type Validate } from 'payload'
 
+import { exactlyTrue } from './access.js'
 import { approvalRefusal, isApprover } from './approval.js'
+import { checkLink, loadAccount } from './linking.js'
 import { dissolveIfAlone, revokeSessions } from './sessions.js'
 import { holdEvents, idOf, isDissolving, isInternal, ownHook, tell } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type HatsUser, type ResolvedHatsOptions } from './types.js'
@@ -92,6 +94,12 @@ export function hatCollections(opts: ResolvedHatsOptions, sql: boolean): Collect
           // The same rule `approveLink` runs: an approver outside the set, with room for one more approved account.
           const refused = await approvalRefusal(req, opts, { link: idOf(originalDoc.link), approving: 1, except: String(originalDoc.id) })
           if (refused) throw new APIError(refused.message, HOOK_STATUS[refused.reason], undefined, true)
+          // The host's own rules hold at approval too, whatever happened before: the account still has to be one that
+          // may be linked and isn't disabled.
+          const account = originalDoc.user == null ? null : await loadAccount(req.payload, idOf(originalDoc.user), req)
+          if (!account) throw new APIError('That account no longer exists.', 400, undefined, true)
+          const check = await checkLink(req.payload, opts, { req, set: idOf(originalDoc.link), members: [account], joining: [], count: 'approved' })
+          if (!check.ok) throw new APIError(check.message, check.status, { reason: check.reason }, true)
           return { ...data, approvedBy: (req.user as HatsUser).id, approvedAt: new Date().toISOString() }
         }),
       ],

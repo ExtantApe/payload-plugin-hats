@@ -502,6 +502,20 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
         }
       }
     })
+
+    it('a switch is refused when the person who first signed in has become a minor or disabled', async () => {
+      for (const data of [{ minor: true }, { disabled: true }] as const) {
+        const a = await make(), b = await make(), c = await make()
+        await setOf([a, b, c])
+        const first = await call('/hats/switch', a, { account: b.id, hat: 'member' }, await login(a))
+        expect(first.status).toBe(200)
+        await flag(a, data)
+        const req = await reqAs(b, '/hats/switch', {}, first.token!)
+        const before = await snap()
+        expect(await switchSession(req, { account: c.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
+        expect(await snap()).toEqual(before)
+      }
+    })
   })
 
   it('row: a host hook that throws never lets a link through (blocked 409, canBeLinked notLinkable, isDisabled disabled)', async () => {

@@ -222,7 +222,10 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
   // An account the host says can't be in a set can't be switched into either, whatever its row says.
   // The same check covers the signed-in account, and a disabled one on either side, so a switch can't go where linking wouldn't.
   if (to !== current) {
-    for (const who of [full, target!]) {
+    // Whoever first signed in counts too: a person the host has since disabled can't keep moving between accounts.
+    const first = person === current ? null : await loadUser(req, person)
+    if (person !== current && !first) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
+    for (const who of first ? [first, full, target!] : [full, target!]) {
       if ((await disabledState(opts, req, who)) !== 'no' || !(await mayBeLinked(opts, req, who))) refuse('Switching isn’t available for that account.', 403, 'notAvailable')
     }
   }

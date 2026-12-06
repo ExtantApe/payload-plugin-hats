@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-06)
 
 - **Linking from server code, with one check behind every way of linking.** Not a security release. A host that sets none of the new options sees the changes numbered in the README under **Upgrading from 0.6.1**. No new collections or fields, so no migration.
   - **One shared check.** A link request, the invited account's confirmation, the asker's own confirmation, an approval and the new `linkTrusted` all run one function: no account twice, one set per account, no disabled account, `canBeLinked` on every account, and the set within `maxLinked`. After a write that adds rows the set is read again, and a call that finds it over the limit takes its own rows back.

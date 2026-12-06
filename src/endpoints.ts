@@ -2,7 +2,7 @@ import { addDataAndFileToRequest, APIError, getFieldsToSign, jwtSign, type Endpo
 import { addSessionToUser, generateCookie } from 'payload/shared'
 
 import { blockedBy, exactlyTrue } from './access.js'
-import { checkLink, exactId as exactAccountId, loadAccount, mayBeLinked, overFull, rowOf, rowsOf } from './linking.js'
+import { checkLink, mayBeLinked, overFull } from './linking.js'
 import { cleanupSessions, isOffered, revokeSessions, revokeSid, sessionBySid, sharedLink, tombstone, wornHat } from './sessions.js'
 import { memoryKey, needsStepUp, remembered } from './stepup.js'
 import { asPlugin, DISSOLVING, hashToken, hatsOptions, hatsStateOf, idOf, newToken, relId, removeWhere, tell, trackWork, unmarked, withMark } from './state.js'
@@ -30,12 +30,21 @@ async function actor(req: PayloadRequest, noSession = 400) {
   return { opts, user: user!, full: full!, state: state!, person: state!.via ?? String(user!.id) }
 }
 
-const loadUser = (req: PayloadRequest, id: string) => loadAccount(req.payload, id, req)
+export const loadUser = async (req: PayloadRequest, id: string) =>
+  (await req.payload.findByID({ collection: hatsOptions(req.payload).users as never, id, depth: 0, overrideAccess: true, showHiddenFields: true, disableErrors: true, req })) as HatsUser | null
 
-const labelOf = (u: HatsUser) => String(u.email ?? u.id)
+export const labelOf = (u: HatsUser) => String(u.email ?? u.id)
 
-const members = (req: PayloadRequest, link: string) => rowsOf(req.payload, link, req)
-const membershipOf = (req: PayloadRequest, userId: string) => rowOf(req.payload, userId, req)
+export async function members(req: PayloadRequest, link: string) {
+  const { docs } = await req.payload.find({ collection: MEMBERS as never, where: { link: { equals: link } }, limit: 0, depth: 0, overrideAccess: true, pagination: false, req })
+  return docs as unknown as { id: string; user: unknown; status: string }[]
+}
+export async function membershipOf(req: PayloadRequest, userId: string) {
+  const { docs } = await req.payload.find({ collection: MEMBERS as never, where: { user: { equals: userId } }, limit: 1, depth: 0, overrideAccess: true, pagination: false, req })
+  const row = (docs[0] as unknown as { id: string; link: unknown; user: unknown; status: string } | undefined) ?? null
+  // Only a row for exactly this account: on MongoDB the text "null" can match a row whose account was cleared.
+  return row && row.user != null && idOf(row.user) === userId ? row : null
+}
 
 /** The other approved accounts in the acting account's set, with their hats. */
 async function linkedAccounts(req: PayloadRequest, userId: string) {
@@ -84,7 +93,7 @@ const me: Endpoint = {
     const from = { user: req.user as HatsUser, hat: worn?.id ?? null }
     const setId = mine?.status === 'approved' ? idOf(mine.link) : null
     const asks = async (target: HatsUser, targetHats: Hat[], h: Hat, sameAccount: boolean) =>
-      !(sameAccount && h.id === worn?.id) && (await needsStepUp(opts, { req, from, target, hats: targetHats, hat: h })) && !remembered(opts, s?.steppedUp, String(target.id), setId)
+      !(sameAccount && h.id === worn?.id) && (await needsStepUp(opts, { req, from, target, hats: targetHats, hat: h })) && !remembered(opts, s?.steppedUp, String(target.id), setId, h.id)
     // The set as this account may see it: an account nobody has confirmed yet stays hidden, so a request never
     // reveals whether an email has an account here.
     const set: { id: string | number; label: string; status: string; you: boolean }[] = []
@@ -231,7 +240,7 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
   let gaveCode = false
   const setId = (await membershipOf(req, to).then((m) => (m?.status === 'approved' ? idOf(m.link) : null))) ?? null
   const from = { user: req.user as HatsUser, hat: fromHat }
-  if (hat!.id !== nowWearing && (await needsStepUp(opts, { req, from, target: target!, hats, hat: hat! })) && !remembered(opts, steppedUp, to, setId)) {
+  if (hat!.id !== nowWearing && (await needsStepUp(opts, { req, from, target: target!, hats, hat: hat! })) && !remembered(opts, steppedUp, to, setId, hat!.id)) {
     if (!opts.stepUp) refuse('This site has no second factor for switching up.', 403, 'noSecondFactor')
     // Only an exact `true` passes either check; a truthy answer such as `{ valid: false }`, or a thrown error, is a no.
     const stepUp = opts.stepUp!
@@ -240,7 +249,8 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
     const code = typeof body.code === 'string' ? body.code.trim() : ''
     if (!code) return { ok: false, status: 401, reason: 'needsCode', message: 'Enter a code from that account’s authenticator app.' }
     if (!(await exactlyTrue(() => stepUp.verify({ req, user: target!, code, ...ctx })))) refuse('That code didn’t work. Try a new one.', 403, 'wrongCode')
-    steppedUp[memoryKey(opts, to, setId)] = new Date().toISOString()
+    const key = memoryKey(opts, to, setId, hat!.id)
+    if (key !== null) steppedUp[key] = new Date().toISOString()
     gaveCode = true
   }
 
@@ -409,17 +419,9 @@ async function linkCore(req: PayloadRequest, input: { email?: unknown }): Promis
           req,
         }),
       )) as { id: string }
-      // One open invitation per account, from anyone, so nobody can fill an inbox with them. The database holds the
-      // rule: `holds` is unique, so of requests arriving together only one can claim the account. Every request makes
-      // the same two writes (a request with no account to claim rewrites its own hold), and any failure to claim
-      // means no invitation, so the asker sees the same thing either way.
-      const claim = target ? { account: relId(req.payload, opts.users, target.id), holds: holdFor(target) } : { holds: hold }
-      const claimed = await asPlugin(req, () => req.payload.update({ collection: REQUESTS as never, id: request.id, data: claim as never, overrideAccess: true, req })).then(
-        () => true,
-        () => false,
-      )
-      if (!claimed) target = null
-      // The asker's own note is the same every time and leaves the address out, so it can't tell them anything.
+      // The asker's own note is the same every time and leaves the address out, so it can't tell them anything. It
+      // goes before anything that depends on the address (looking it up, checking its set, claiming it), so the
+      // work done before it, and when it arrives, is the same for a real address and a made-up one.
       try {
         await opts.sendEmail({
           payload: req.payload,
@@ -430,6 +432,16 @@ async function linkCore(req: PayloadRequest, input: { email?: unknown }): Promis
       } catch (err) {
         req.payload.logger.warn({ err }, 'Hats: link request note not sent')
       }
+      // One open invitation per account, from anyone, so nobody can fill an inbox with them. The database holds the
+      // rule: `holds` is unique, so of requests arriving together only one can claim the account. Every request makes
+      // the same two writes (a request with no account to claim rewrites its own hold), and any failure to claim
+      // means no invitation, so the asker sees the same thing either way.
+      const claim = target ? { account: relId(req.payload, opts.users, target.id), holds: holdFor(target) } : { holds: hold }
+      const claimed = await asPlugin(req, () => req.payload.update({ collection: REQUESTS as never, id: request.id, data: claim as never, overrideAccess: true, req })).then(
+        () => true,
+        () => false,
+      )
+      if (!claimed) target = null
       if (!target) return
       try {
         await opts.sendEmail({
@@ -614,7 +626,14 @@ const confirm: Endpoint = {
   },
 }
 
-const exactId = (req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown) => exactAccountId(req.payload, opts, v)
+/** Whether `v` is an account id written the one way the users collection writes its ids. */
+export function exactId(req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown): boolean {
+  if (typeof v !== 'string' && typeof v !== 'number') return false
+  const s = String(v)
+  const type = (req.payload.collections as Record<string, { customIDType?: string } | undefined>)[opts.users]?.customIDType ?? req.payload.db.defaultIDType
+  if (type === 'number') return /^(0|-?[1-9]\d{0,15})$/.test(s) && Number.isSafeInteger(Number(s))
+  return typeof v === 'string' && s.length > 0 && s.length <= 256 && s.trim() === s
+}
 
 /** POST /api/hats/unlink { account? }: take an account (default: the acting one) out of the set. Self-serve, at once. */
 const unlink: Endpoint = {

@@ -58,10 +58,12 @@ export type HatsOptions = {
     /** How long a good code is remembered, in minutes. Default 180 (three hours). */
     rememberMinutes?: number
     /**
-     * What a good code is remembered for. `'account'` (default): the account it was given for. `'set'`: every account
-     * in the same linked set, so one two-step per person; an account in no set is still remembered on its own.
+     * What a good code is remembered for. `'account'` (default): the account it was given for, whichever hat. `'set'`:
+     * every account in the same linked set, so one two-step per person; an account in no set is still remembered on
+     * its own. `'hat'`: that account and that hat only, so another hat on the same account asks again, and so does
+     * the same hat id on another account, linked or not. Any other value refuses to start.
      */
-    rememberPer?: 'account' | 'set'
+    rememberPer?: 'account' | 'set' | 'hat'
   }
   /**
    * Decides whether a switch needs a code, in place of the hat's `sensitive` flag. Called with the account and hat
@@ -128,10 +130,13 @@ export type HatsOptions = {
   linkAnswerMs?: number
 }
 
+/** `'server'` on link events from `linkAccounts` and `approveLink`. Missing on events from the endpoints and the admin form. */
+export type LinkSource = 'server'
+
 export type HatsEvent =
-  | { type: 'link-requested'; req: PayloadRequest; /** The asker's set. When the asker had none, this fires as the set is made, just before `link-confirmed`, and `req` is the confirming request. */ link: string; by: string; account: string }
-  | { type: 'link-confirmed'; payload: Payload; link: string; account: string }
-  | { type: 'link-approved'; req: PayloadRequest; link: string; account: string; by: string }
+  | { type: 'link-requested'; req: PayloadRequest; /** The asker's set. When the asker had none, this fires as the set is made, just before `link-confirmed`, and `req` is the confirming request. */ link: string; by: string; account: string; source?: LinkSource }
+  | { type: 'link-confirmed'; payload: Payload; link: string; account: string; source?: LinkSource }
+  | { type: 'link-approved'; req: PayloadRequest; link: string; account: string; by: string; source?: LinkSource }
   | { type: 'unlinked'; payload: Payload; link: string; account: string; by: string | null }
   | { type: 'switched'; req: PayloadRequest; from: string; to: string; hat: string; via: string; steppedUp: boolean }
   | { type: 'sessions-revoked'; payload: Payload; sessions: number; reason: string }

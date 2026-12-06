@@ -559,7 +559,7 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
       expect(await switchSession(req, { account: a.id, hat: 'member' })).toMatchObject({ ok: true })
     })
 
-    it('a minor or disabled first signer approves nothing in a switched session: approveLink, linkAccounts that approves and the admin form all refuse', async () => {
+    it('a minor or disabled first signer approves, reads and deletes nothing in a switched session: approveLink, linkAccounts that approves and the collections all refuse', async () => {
       for (const data of [{ minor: true }, { disabled: true }] as const) {
         const [a, ap, x, y] = [await make(), await make({ approver: true }), await make(), await make()]
         await setOf([a, ap])
@@ -575,6 +575,13 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
         const user = await whoIs(first.token!)
         const error = await refusal(() => payload.update({ collection: MEMBERS as never, id: row.id as string, data: { status: 'approved' } as never, user: user as never, overrideAccess: false }))
         expect(error).toMatchObject({ status: 403 })
+        expect((await rowFor(y))?.status).toBe('confirmed')
+        // Reading and deleting rows through the collections is refused too, not only approving.
+        const asThem = { user: user as never, overrideAccess: false }
+        expect(await refusal(() => payload.find({ collection: MEMBERS as never, ...asThem }))).toMatchObject({ status: 403 })
+        expect(await refusal(() => payload.find({ collection: LINKS as never, ...asThem }))).toMatchObject({ status: 403 })
+        expect(await refusal(() => payload.delete({ collection: MEMBERS as never, id: row.id as string, ...asThem }))).toMatchObject({ status: 403 })
+        expect(await refusal(() => payload.delete({ collection: MEMBERS as never, where: { id: { equals: row.id } } as never, ...asThem }))).toMatchObject({ status: 403 })
         expect((await rowFor(y))?.status).toBe('confirmed')
         expect(await snap()).toEqual(before)
       }

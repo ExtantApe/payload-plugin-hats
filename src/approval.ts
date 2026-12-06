@@ -20,6 +20,19 @@ export async function isApprover(opts: ResolvedHatsOptions, req: PayloadRequest)
 }
 
 /**
+ * In a switched session the person who first signed in is the one acting. They must still be someone the host lets be
+ * linked and who isn't disabled, as everywhere else in a switched session. Anything unclear is a no. True when the
+ * session isn't switched.
+ */
+export async function firstSignerStands(opts: ResolvedHatsOptions, req: PayloadRequest) {
+  const me = req.user as HatsUser | null
+  const via = me ? hatsStateOf(me)?.via : undefined
+  if (via == null || String(via) === String(me!.id)) return true
+  const first = await loadAccount(req.payload, String(via), req)
+  return !!first && (await disabledState(opts, req, first)) === 'no' && (await mayBeLinked(opts, req, first))
+}
+
+/**
  * The one approval rule. The approver is `req.user`, never an id passed in. It's refused when:
  *   - `req.user` isn't an approver (`notApprover`);
  *   - the approver, or the account they signed in with (`via`), is in the set or is one of the accounts joining it
@@ -34,14 +47,7 @@ export async function approvalRefusal(
 ): Promise<ApprovalRefusal | null> {
   if (!(await isApprover(opts, req))) return { reason: 'notApprover', message: 'You can’t approve links.' }
   const me = req.user as HatsUser
-  // In a switched session the person who first signed in is the one approving. They must still be someone the host
-  // lets be linked and who isn't disabled, as everywhere else in a switched session. Anything unclear is a no.
-  const via = hatsStateOf(me)?.via
-  if (via != null && String(via) !== String(me.id)) {
-    const first = await loadAccount(req.payload, String(via), req)
-    if (!first || (await disabledState(opts, req, first)) !== 'no' || !(await mayBeLinked(opts, req, first)))
-      return { reason: 'notApprover', message: 'You can’t approve links.' }
-  }
+  if (!(await firstSignerStands(opts, req))) return { reason: 'notApprover', message: 'You can’t approve links.' }
   const people = [String(me.id), hatsStateOf(me)?.via].filter(Boolean) as string[]
   const ownSet = { reason: 'ownSet' as const, message: 'You can’t approve a set you belong to. Ask another administrator.' }
   if ((args.joining ?? []).some((j) => people.includes(j))) return ownSet

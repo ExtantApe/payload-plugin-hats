@@ -123,15 +123,207 @@ export function unmarkForeignHooks(payload: Payload) {
  */
 type ByWhere = { collection: unknown; where: Where; [key: string]: unknown }
 export async function removeWhere(payload: Payload, args: ByWhere) {
-  const result = (await payload.delete(args as never)) as unknown as { docs: unknown[]; errors?: unknown[] }
-  if (result.errors?.length) throw new Error(`Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be removed.`)
+  stillInTransaction(args.req as PayloadRequest | undefined)
+  const result = (await renamed(payload.delete(args as never))) as unknown as { docs: unknown[]; errors?: unknown[] }
+  if (result.errors?.length) throw bulkError(result.errors, `Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be removed.`)
   return result
 }
 export async function changeWhere(payload: Payload, args: ByWhere & { data: unknown }) {
-  const result = (await payload.update(args as never)) as unknown as { docs: unknown[]; errors?: unknown[] }
-  if (result.errors?.length) throw new Error(`Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be changed.`)
+  stillInTransaction(args.req as PayloadRequest | undefined)
+  const result = (await renamed(payload.update(args as never))) as unknown as { docs: unknown[]; errors?: unknown[] }
+  if (result.errors?.length) throw bulkError(result.errors, `Hats: ${result.errors.length} ${String(args.collection)} row(s) couldn't be changed.`)
   return result
 }
+
+/**
+ * What the caller sees when a plugin write collided with another change to the same linked set (an account joining
+ * it while this one leaves, say): the database refused one of the two, and trying again works.
+ */
+export const COLLIDED = 'Hats: a linked set was being changed at the same moment, so this couldn\'t finish. Try again.'
+const collided = (message: string) => message === COLLIDED || /write ?conflict|NoSuchTransaction|transaction\b[^.]*\bhas been aborted/i.test(message)
+const messageOf = (e: unknown) => String((e as { message?: unknown } | null)?.message ?? '')
+function bulkError(errors: unknown[], plain: string) {
+  const messages = errors.map(messageOf)
+  // A collision says so even when later calls were then refused because it ended the transaction.
+  return new Error(messages.some(collided) ? COLLIDED : messages.includes(ENDED) ? ENDED : plain)
+}
+/** The write's own error, or COLLIDED in its place when the database refused it for a collision. */
+async function renamed<T>(write: Promise<T>): Promise<T> {
+  try {
+    return await write
+  } catch (error) {
+    throw collided(messageOf(error)) ? new Error(COLLIDED) : error
+  }
+}
+
+/**
+ * Events the plugin holds back until the change they describe is for real. `holdEvents` collects every `tell` for the
+ * request made inside `fn` (its hooks included). Nested holds join the outermost one in the same call chain.
+ *
+ * - Without a transaction, every write is final as it's made, so the events go out when `fn` ends, also when it
+ *   throws partway (the changes before the throw stay).
+ * - With a transaction, they wait for that transaction: sent once the database has committed it, dropped if it's
+ *   rolled back or its commit fails. So a delete undone by a collision, by a sibling document of the same bulk delete
+ *   losing to a join (that ends the shared transaction), or by a site hook that throws after the plugin's never
+ *   reports anything. If `fn` throws while its transaction is still live, its events still wait for the commit:
+ *   Payload ends the transaction for a single delete, so they're dropped, but a bulk delete commits the documents
+ *   that didn't fail along with what the failed one changed before its throw, and those events then go out.
+ */
+type Hold = { queue: HatsEvent[]; tx?: string | number }
+const holds = new AsyncLocalStorage<ReadonlyMap<object, Hold>>()
+type Pending = { req: PayloadRequest; event: HatsEvent }
+/** Events waiting for their transaction to commit, by transaction id. */
+const afterCommit = new Map<string | number, Pending[]>()
+/** Transactions rolled back lately, and the last transaction a hold saw on each request. */
+const ended = new Set<string | number>()
+/** Transactions the database refused a write in for a collision lately. Calls refused after that say COLLIDED. */
+const collidedIn = new Set<string | number>()
+const remember = (set: Set<string | number>, key: string | number) => {
+  set.add(key)
+  // Only the latest few matter (a bulk operation's siblings check right after); the oldest go first.
+  if (set.size > 1000) set.delete(set.values().next().value!)
+}
+/** Why a transaction ended: a collision says so, anything else is ENDED. */
+const endedError = (tx: string | number | undefined) => new Error(tx !== undefined && collidedIn.has(tx) ? COLLIDED : ENDED)
+const lastTx = new WeakMap<object, string | number>()
+// Payload leaves a promise in `transactionID` while one starts (and for good on a database without transactions). It
+// may come from another realm, so it's recognized by its `then`, and only a string or number counts as a transaction.
+const thenable = (t: unknown): t is PromiseLike<unknown> => typeof (t as { then?: unknown } | null)?.then === 'function'
+const liveTx = (req: PayloadRequest) => {
+  const t = req.transactionID as unknown
+  return (typeof t === 'string' && t !== '') || typeof t === 'number' ? t : undefined
+}
+
+/**
+ * What the caller sees when the transaction a change ran in ended under it (another document of the same bulk delete
+ * failed, say). The plugin stops there, so nothing of its clean-up is written outside the transaction.
+ */
+export const ENDED = "Hats: the transaction this change ran in ended (another change in it failed), so the plugin's clean-up stopped there. Try again."
+
+/** Throws ENDED when the hold this request is in started inside a transaction that has since ended. */
+export function stillInTransaction(req: PayloadRequest | undefined) {
+  const hold = req ? holds.getStore()?.get(req) : undefined
+  if (req && hold?.tx !== undefined && liveTx(req) !== hold.tx) throw endedError(hold.tx)
+}
+
+export async function holdEvents<T>(req: PayloadRequest, fn: () => Promise<T>): Promise<T> {
+  if (holds.getStore()?.has(req)) return await fn()
+  const raw = req.transactionID as unknown
+  if (thenable(raw)) await Promise.resolve(raw).catch(() => undefined)
+  const tx = liveTx(req)
+  if (tx !== undefined) lastTx.set(req, tx)
+  else {
+    // The request's transaction was rolled back before this hook started (a sibling document failed first): its
+    // clean-up would write outside any transaction, so it doesn't start.
+    const was = lastTx.get(req)
+    if (was !== undefined && ended.has(was)) throw endedError(was)
+  }
+  const hold: Hold = { queue: [], tx }
+  const now = new Map(holds.getStore() ?? [])
+  now.set(req, hold)
+  let result: T
+  try {
+    result = await holds.run(now, fn)
+  } catch (error) {
+    await release(req, hold)
+    throw error
+  }
+  await release(req, hold)
+  return result
+}
+/**
+ * Hands a hold's events on when `fn` ends, whether or not it threw: sent now without a transaction, otherwise left
+ * for the commit while the transaction is still the live one. A throw doesn't drop them by itself, because Payload
+ * doesn't always end the transaction for it (a bulk delete commits the documents that didn't fail), and what was
+ * changed before the throw is then kept.
+ */
+async function release(req: PayloadRequest, hold: Hold) {
+  if (hold.tx === undefined) return await sendAll(req, hold.queue)
+  if (liveTx(req) !== hold.tx || !hold.queue.length) return
+  const list = afterCommit.get(hold.tx) ?? []
+  for (const event of hold.queue.splice(0)) list.push({ req, event })
+  afterCommit.set(hold.tx, list)
+}
+async function sendAll(req: PayloadRequest, queue: HatsEvent[]) {
+  for (const event of queue.splice(0)) await send(req.payload, req, event)
+}
+
+/**
+ * Wraps the database adapter's commit and rollback so held events follow their transaction. Payload commits and rolls
+ * back through these two methods for every operation that opens a transaction; a host transaction goes through them
+ * too when the host ends it.
+ */
+const WATCHED = Symbol.for('extantape.hats.transactions')
+type TxFn = (this: unknown, id?: unknown) => Promise<void>
+export function watchTransactions(payload: Payload) {
+  const db = payload.db as unknown as Record<string | symbol, unknown>
+  if (db[WATCHED]) return
+  db[WATCHED] = true
+  const commit = db.commitTransaction as TxFn | undefined
+  const rollback = db.rollbackTransaction as TxFn | undefined
+  // A transaction id is a string or a number. A promise in its place (notx mode keeps one there) never held any
+  // events, so it is passed straight through: the wrapper adds no wait to a commit with nothing held.
+  const keyOf = (id: unknown) => (typeof id === 'string' && id !== '') || typeof id === 'number' ? id : undefined
+  if (typeof commit === 'function')
+    db.commitTransaction = async function (this: unknown, id?: unknown) {
+      const key = keyOf(id)
+      const pending = key === undefined ? undefined : afterCommit.get(key)
+      if (!pending) return commit.call(this, id)
+      afterCommit.delete(key!)
+      await commit.call(this, id)
+      for (const p of pending) await send(payload, p.req, p.event)
+    }
+  if (typeof rollback === 'function')
+    db.rollbackTransaction = async function (this: unknown, id?: unknown) {
+      const key = keyOf(id)
+      if (key !== undefined) {
+        afterCommit.delete(key)
+        remember(ended, key)
+      }
+      await rollback.call(this, id)
+    }
+  // Database calls made inside a hold that started in a transaction are pinned to that transaction. Payload ends a
+  // shared transaction by removing it from the adapter's open sessions and then clearing `req.transactionID`; a call
+  // that looks up its session after that (Payload's own writes for a plugin delete included) would find none, or start
+  // a new transaction, and write outside the one it belongs to. Here the call gets a request whose transaction id
+  // is read at the moment the adapter looks up its session, and refuses with ENDED when that transaction is gone, so
+  // no check-then-write gap is left.
+  const sessions = () => db.sessions as Record<string, { inTransaction?: () => boolean } | undefined> | undefined
+  const pinned = (req: PayloadRequest, tx: string | number) =>
+    Object.create(req, {
+      transactionID: {
+        enumerable: true,
+        configurable: true,
+        get() {
+          const open = sessions()
+          // An adapter without a list of open sessions can't be checked (said in the README).
+          if (!open || typeof open !== 'object') return tx
+          const session = open[String(tx)]
+          if (!session || (typeof session.inTransaction === 'function' && !session.inTransaction())) throw endedError(tx)
+          return tx
+        },
+        set() {},
+      },
+    }) as PayloadRequest
+  for (const name of PINNED) {
+    const fn = db[name]
+    if (typeof fn !== 'function') continue
+    db[name] = function (this: unknown, args?: { req?: PayloadRequest }, ...rest: unknown[]) {
+      const req = args?.req
+      const hold = req ? holds.getStore()?.get(req) : undefined
+      if (!req || hold?.tx === undefined) return (fn as (...a: unknown[]) => unknown).call(this, args, ...rest)
+      const tx = hold.tx
+      const result = (fn as (...a: unknown[]) => unknown).call(this, { ...args, req: pinned(req, tx) }, ...rest)
+      // A collision ends the transaction, and the calls refused after it then report the collision too.
+      return Promise.resolve(result).catch((error: unknown) => {
+        if (collided(messageOf(error))) remember(collidedIn, tx)
+        throw error
+      })
+    }
+  }
+}
+/** The adapter calls pinned to a hold's transaction: every read and write Payload makes for a collection. */
+const PINNED = ['count', 'create', 'deleteMany', 'deleteOne', 'find', 'findOne', 'updateMany', 'updateOne', 'upsert'] as const
 
 /**
  * An id as a relationship to `slug` stores it: a number where that collection's ids are numbers (SQL adapters by
@@ -192,6 +384,15 @@ export function safeName(error: unknown): string {
  * `TELL_MS` is left to finish unwaited, so a handler can never block or undo what already happened.
  */
 export async function tell(payload: Payload, req: PayloadRequest | undefined, event: HatsEvent) {
+  if (!hatsOptions(payload).onEvent) return
+  const hold = req ? holds.getStore()?.get(req) : undefined
+  if (hold) {
+    hold.queue.push(event)
+    return
+  }
+  await send(payload, req, event)
+}
+async function send(payload: Payload, req: PayloadRequest | undefined, event: HatsEvent) {
   const onEvent = hatsOptions(payload).onEvent
   if (!onEvent) return
   let timer: ReturnType<typeof setTimeout> | undefined

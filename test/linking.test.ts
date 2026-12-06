@@ -3,7 +3,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { buildConfig, createLocalReq, getPayload, type Endpoint, type Payload, type PayloadRequest } from 'payload'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { getLinkedSet, hats, HatsRefusal, LINKS, linkTrusted, MEMBERS, REQUESTS, requestLink, SESSIONS, switchSession, type HatsAction, type HatsEvent, type HatsUser } from '../src/index.js'
+import { approveLink, getLinkedSet, hats, HatsRefusal, LINKS, linkAccounts, linkTrusted, MEMBERS, REQUESTS, requestLink, SESSIONS, switchSession, type HatsAction, type HatsEvent, type HatsUser } from '../src/index.js'
 import { asPlugin, hatsOptions, linkWorkSettled } from '../src/state.js'
 
 /**
@@ -438,6 +438,84 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
     // Its own hats are still its own business: only the move into the other account is refused.
     answers.linkable = (u) => u.id !== a.id
     expect(await switchSession(req, { hat: 'helper' })).toMatchObject({ ok: true, account: a.id, hat: 'helper' })
+  })
+
+  describe('server code and the switch meet the same check as a person’s request', () => {
+    const flag = (u: U, data: Partial<U>) => payload.update({ collection: 'users', id: u.id, data: data as never, overrideAccess: true })
+
+    it.each([['a minor', { minor: true }, 'notLinkable'], ['a disabled account', { disabled: true }, 'disabled']] as const)('linkAccounts refuses %s, joining a new or an existing set, and nothing changes', async (_n, data, reason) => {
+      const a = await make(data), b = await make(), c = await make(), d = await make()
+      await setOf([c, d])
+      const req = await reqAs(null)
+      const before = await snap()
+      expect(await linkAccounts(req, { account: a.id, with: b.id })).toMatchObject({ ok: false, status: 403, reason })
+      expect(await linkAccounts(req, { account: a.id, with: c.id })).toMatchObject({ ok: false, status: 403, reason })
+      expect(await snap()).toEqual(before)
+    })
+
+    it.each(NOT_TRUE)('linkAccounts with canBeLinked answering %s refuses (notLinkable), and nothing changes', async (_n, answer) => {
+      const a = await make(), b = await make()
+      answers.linkable = (u) => (u.id === a.id ? answer() : true)
+      const req = await reqAs(null)
+      const before = await snap()
+      expect(await linkAccounts(req, { account: a.id, with: b.id, approve: false })).toMatchObject({ ok: false, status: 403, reason: 'notLinkable' })
+      expect(await snap()).toEqual(before)
+    })
+
+    it('approveLink and a repeat linkAccounts that approves refuse an account that became a minor or disabled since it confirmed', async () => {
+      const a = await make(), b = await make(), admin = await make({ approver: true })
+      await setOf([a, b], 'confirmed')
+      const req = await reqAs(admin)
+      const before = await snap()
+      for (const [data, reason] of [[{ minor: true }, 'notLinkable'], [{ disabled: true }, 'disabled']] as const) {
+        await flag(b, data)
+        expect(await approveLink(req, { account: b.id })).toMatchObject({ ok: false, status: 403, reason })
+        expect(await linkAccounts(req, { account: b.id, with: a.id, approve: true })).toMatchObject({ ok: false, status: 403, reason })
+        await flag(b, { minor: false, disabled: false })
+      }
+      expect((await rowFor(b))?.status).toBe('confirmed')
+      // The flags were set and put back, so a null became false: everything else must be as it was.
+      expect({ ...(await snap()), users: null }).toEqual({ ...before, users: null })
+    })
+
+    it.each(NOT_TRUE)('approveLink with canBeLinked answering %s refuses, and the row stays confirmed', async (_n, answer) => {
+      const a = await make(), b = await make(), admin = await make({ approver: true })
+      await setOf([a, b], 'confirmed')
+      answers.linkable = (u) => (u.id === b.id ? answer() : true)
+      const req = await reqAs(admin)
+      const before = await snap()
+      expect(await approveLink(req, { account: b.id })).toMatchObject({ ok: false, status: 403, reason: 'notLinkable' })
+      expect(await snap()).toEqual(before)
+    })
+
+    it('a switch is refused when the signed-in account, or either account, is a minor or disabled, and the session stays', async () => {
+      for (const data of [{ minor: true }, { disabled: true }] as const) {
+        for (const side of ['from', 'to'] as const) {
+          const a = await make(), b = await make()
+          await setOf([a, b])
+          const token = await login(a)
+          await flag(side === 'from' ? a : b, data)
+          const req = await reqAs(a, '/hats/switch', {}, token)
+          const before = await snap()
+          expect(await switchSession(req, { account: b.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
+          expect(await snap()).toEqual(before)
+        }
+      }
+    })
+
+    it('a switch is refused when the person who first signed in has become a minor or disabled', async () => {
+      for (const data of [{ minor: true }, { disabled: true }] as const) {
+        const a = await make(), b = await make(), c = await make()
+        await setOf([a, b, c])
+        const first = await call('/hats/switch', a, { account: b.id, hat: 'member' }, await login(a))
+        expect(first.status).toBe(200)
+        await flag(a, data)
+        const req = await reqAs(b, '/hats/switch', {}, first.token!)
+        const before = await snap()
+        expect(await switchSession(req, { account: c.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
+        expect(await snap()).toEqual(before)
+      }
+    })
   })
 
   it('row: a host hook that throws never lets a link through (blocked 409, canBeLinked notLinkable, isDisabled disabled)', async () => {

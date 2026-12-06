@@ -1,6 +1,6 @@
 import type { AuthStrategy, Payload, PayloadRequest, Where } from 'payload'
 
-import { asPlugin, attachState, DISSOLVING, hatsOptions, idOf, relId, removeWhere, tell, withMark } from './state.js'
+import { asPlugin, attachState, DISSOLVING, hatsOptions, idOf, relId, removeWhere, stillInTransaction, tell, withMark } from './state.js'
 import { LINKS, MEMBERS, SESSIONS, type Hat, type HatsState, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 type SessionDoc = { id: string; sid: string; user: string; via?: string | null; link?: string | null; hat?: string | null; steppedUp?: Record<string, string> | null; revokedAt?: string | null; expiresAt?: string | null }
@@ -35,6 +35,7 @@ export async function revokeSessions(payload: Payload, where: Where, reason: str
   const live: Where = { and: [where, { revokedAt: { exists: false } }] }
   const { docs } = await payload.find({ collection: SESSIONS as never, where: live, limit: 0, depth: 0, overrideAccess: true, pagination: false, req })
   for (const s of docs as unknown as SessionDoc[]) {
+    stillInTransaction(req)
     await revokeSid(payload, s.user, s.sid, req)
     await tombstone(payload, s.id, req)
   }
@@ -54,6 +55,10 @@ export async function dissolveIfAlone(payload: Payload, link: string, req: Paylo
       // row that fails to go throws, so the unlink or delete that set this off fails too, and isn't reported as done.
       for (const d of docs) await removeWhere(payload, { collection: MEMBERS as never, where: { id: { equals: d.id } }, overrideAccess: true, req })
       await removeWhere(payload, { collection: LINKS as never, where: { id: { equals: link } }, overrideAccess: true, req })
+      // A row written for this set after the read above (an account joining at that moment, on a database without
+      // transactions) would be left alone in a set that's gone; it goes too. With transactions the join's write to
+      // the set's record conflicts with the delete above instead, and one of the two fails.
+      await removeWhere(payload, { collection: MEMBERS as never, where: { link: { equals: link } }, overrideAccess: true, req })
     }),
   )
   await revokeSessions(payload, { link: { equals: link } }, 'set dissolved', req)

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 import { defaultText, hatsApi, type HatsMenu, type HatsText, type MenuHat } from './api.js'
-import { actionFor, backHat, cleanCode, clip, currentHatOf, focusAfter, groupsOf, helpLine, radioId, saveNote, session, shownGroups, type Group, type HatHelp, type SignedInMenu, type SwitchedNote, type SwitcherOptions } from './model.js'
+import { actionFor, backHat, cleanCode, clip, currentHatOf, focusAfter, groupsOf, helpLine, radioId, saveNote, session, shownGroups, type Group, type HatHelp, type SignedInMenu, type SwitcherOptions } from './model.js'
 import { css } from './styles.js'
 import { HatsSwitchedNote } from './SwitchedNote.js'
 
@@ -296,7 +296,7 @@ export function HatSwitcher({ apiRoute = '/api', onSwitched, text, anotherWay, n
     }
   }, [open, close])
 
-  const finish = (note: Omit<SwitchedNote, 'at'>) => {
+  const finish = (note: Parameters<typeof saveNote>[1]) => {
     saveNote(session(), note)
     if (onSwitched) onSwitched()
     else window.location.reload()
@@ -310,7 +310,7 @@ export function HatSwitcher({ apiRoute = '/api', onSwitched, text, anotherWay, n
     const res = await api.switchTo({ account: group.account, hat: hat.id, code: withCode })
     if (res.ok) {
       const first = group.first
-      finish({ hat: hat.label, back: first && first.id !== hat.id && !first.needsCode ? { id: first.id, label: first.label } : null })
+      finish({ user: group.id, hatId: hat.id, hat: hat.label, back: first && first.id !== hat.id && !first.needsCode ? { id: first.id, label: first.label } : null })
       return
     }
     setBusy(null)

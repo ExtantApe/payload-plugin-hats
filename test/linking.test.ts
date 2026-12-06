@@ -513,8 +513,29 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
         await flag(a, data)
         const req = await reqAs(b, '/hats/switch', {}, first.token!)
         const before = await snap()
-        expect(await switchSession(req, { account: c.id, hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
-        expect(await snap()).toEqual(before)
+        // A minor first signer is refused (notAvailable). A disabled one has ended the switched session, so it is signIn (401).
+        expect(await switchSession(req, { account: c.id, hat: 'member' })).toMatchObject('minor' in data ? { ok: false, status: 403, reason: 'notAvailable' } : { ok: false, status: 401, reason: 'signIn' })
+        if ('minor' in data) expect(await snap()).toEqual(before)
+      }
+    })
+
+    it('a switched session cannot change hats once the person who first signed in is a minor, and a disabled first signer ends the session', async () => {
+      for (const data of [{ minor: true }, { disabled: true }] as const) {
+        const a = await make(), b = await make()
+        await setOf([a, b])
+        const first = await call('/hats/switch', a, { account: b.id, hat: 'member' }, await login(a))
+        expect(first.status).toBe(200)
+        await flag(a, data)
+        const req = await reqAs(b, '/hats/switch', {}, first.token!)
+        if ('minor' in data) {
+          const before = await snap()
+          expect(await switchSession(req, { hat: 'member' })).toMatchObject({ ok: false, status: 403, reason: 'notAvailable' })
+          expect(await snap()).toEqual(before)
+        } else {
+          // A disabled first signer: the next request signs the switched session out, and nothing can be done with it.
+          const after = await call('/hats/switch', b, { hat: 'member' }, first.token!)
+          expect(after.status).toBe(401)
+        }
       }
     })
   })

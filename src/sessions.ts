@@ -1,5 +1,6 @@
 import type { AuthStrategy, Payload, PayloadRequest, Where } from 'payload'
 
+import { disabledState, loadAccount } from './linking.js'
 import { asPlugin, attachState, DISSOLVING, hatsOptions, idOf, relId, removeWhere, stillInTransaction, tell, withMark } from './state.js'
 import { LINKS, MEMBERS, SESSIONS, type Hat, type HatsState, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
@@ -126,6 +127,13 @@ export async function applyHat(payload: Payload, opts: ResolvedHatsOptions, user
     const link = await sharedLink(payload, String(user.id), String(s.via))
     if (!link || link !== String(s.link)) {
       await revokeSessions(payload, { sid: { equals: sid } }, 'no longer linked')
+      return null
+    }
+    // The person who first signed in must still be allowed in. A host that disabled them outside disableAccount
+    // ends the switched session here, on the next request.
+    const first = await loadAccount(payload, String(s.via))
+    if (!first || (await disabledState(opts, undefined, first)) !== 'no') {
+      await revokeSessions(payload, { sid: { equals: sid } }, 'first account disabled')
       return null
     }
   }

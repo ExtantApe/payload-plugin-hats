@@ -27,10 +27,19 @@ describe('startup: linking hooks', () => {
     }
   })
 
+  it('refuses a blocked or limit that is present and not a function, falsy values included', () => {
+    for (const bad of [true, false, null, 0, 1, 'yes', '', {}, []]) {
+      expect(start({ blocked: bad }), `blocked ${JSON.stringify(bad)}`).toThrow(/blocked must be a function/)
+      expect(start({ limit: bad }), `limit ${JSON.stringify(bad)}`).toThrow(/limit must be a function/)
+    }
+  })
+
   it('passes the check with real functions and with neither option', () => {
     const noUsers = /no auth collection/
     expect(start({}), 'neither').toThrow(noUsers)
     expect(start({ canBeLinked: () => true }), 'canBeLinked').toThrow(noUsers)
     expect(start({ disable: { isDisabled: () => false } }), 'disable').toThrow(noUsers)
+    expect(start({ blocked: () => null, limit: () => true }), 'blocked and limit').toThrow(noUsers)
+    expect(start({ blocked: undefined, limit: undefined }), 'undefined').toThrow(noUsers)
   })
 })

@@ -99,6 +99,8 @@ export const hats =
     if (opts.canBeLinked !== undefined && typeof opts.canBeLinked !== 'function') throw new Error('hats: canBeLinked must be a function. A mistyped value would leave the check off.')
     if (opts.disable !== undefined && (typeof opts.disable !== 'object' || opts.disable === null || typeof opts.disable.isDisabled !== 'function')) throw new Error('hats: disable must be an object with an isDisabled function. A mistyped value would leave the check off.')
     // Each of these changes what is allowed or recorded. A mistyped one would be skipped without a word, so it stops the start.
+    if (opts.blocked !== undefined && typeof opts.blocked !== 'function') throw new Error('hats: blocked must be a function. A mistyped value would leave every action open.')
+    if (opts.limit !== undefined && typeof opts.limit !== 'function') throw new Error('hats: limit must be a function. A mistyped value would leave link requests unlimited.')
     if (opts.audit !== undefined && typeof opts.audit !== 'function') throw new Error('hats: audit must be a function. A mistyped value would leave changes unrecorded.')
     if (opts.disable?.protect !== undefined && typeof opts.disable.protect !== 'function') throw new Error('hats: disable.protect must be a function. A mistyped value would leave every account open to a disable.')
     if (opts.disable?.apply !== undefined && typeof opts.disable.apply !== 'function') throw new Error('hats: disable.apply must be a function. A mistyped value would disable nothing.')

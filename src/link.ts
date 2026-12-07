@@ -4,7 +4,7 @@ import { blockedBy, CANT_CHECK } from './access.js'
 import { approvalRefusal } from './approval.js'
 import { checkLink } from './linking.js'
 import { exactId, labelOf, loadUser, members, membershipOf } from './endpoints.js'
-import { asPlugin, DISSOLVING, hatsOptions, idOf, newToken, relId, removeWhere, serial, tell, withMark } from './state.js'
+import { asPlugin, DISSOLVING, hatsOptions, idOf, newToken, relId, removeWhere, restoreTransaction, serial, tell, withMark } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, type HatsEvent, type HatsUser, type ResolvedHatsOptions } from './types.js'
 
 /** Why `linkAccounts` or `approveLink` refused. Each comes with a fixed status; see the README for the table. */
@@ -80,6 +80,15 @@ const RANK: Record<LinkRowStatus, number> = { requested: 0, confirmed: 1, approv
 
 /** Runs a server link, turning every refusal and every unexpected error into a result. Never throws. */
 async function settle(req: PayloadRequest, what: string, fn: () => Promise<LinkResult>): Promise<LinkResult> {
+  const arrived = req.transactionID
+  try {
+    return await settleIn(req, what, fn)
+  } finally {
+    restoreTransaction(req, arrived)
+  }
+}
+
+async function settleIn(req: PayloadRequest, what: string, fn: () => Promise<LinkResult>): Promise<LinkResult> {
   let before: TxState = 'none'
   let result: LinkResult
   try {

@@ -326,6 +326,63 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
   })
 
   describe('row: linkTrusted', () => {
+    it('hands a req back as it was: transactionID is unset again after a success, a refusal and a throw, with or without transactions', async () => {
+      const a = await make(), b = await make(), kid = await make({ minor: true }), by = await make()
+      const fresh = async () => {
+        const req = await reqAs(null)
+        delete (req as { transactionID?: unknown }).transactionID
+        return req
+      }
+      const ok = await fresh()
+      expect(await linkTrusted(payload, { accounts: [a.id, b.id], by: by.id, req: ok })).toMatchObject({ ok: true })
+      expect(ok.transactionID, 'success').toBeUndefined()
+      const no = await fresh()
+      await expect(linkTrusted(payload, { accounts: [a.id, kid.id], by: by.id, req: no })).rejects.toMatchObject({ reason: 'notLinkable' })
+      expect(no.transactionID, 'refusal').toBeUndefined()
+      const boom = await fresh()
+      const c = await make(), d = await make()
+      const db = payload.db as unknown as { create: (...a: unknown[]) => Promise<unknown> }
+      const real = db.create
+      db.create = async () => {
+        throw new Error('made-up write failure')
+      }
+      try {
+        await expect(linkTrusted(payload, { accounts: [c.id, d.id], by: by.id, req: boom })).rejects.toMatchObject({ reason: 'failed' })
+      } finally {
+        db.create = real
+      }
+      expect(boom.transactionID, 'throw').toBeUndefined()
+      // A req that already carries a transaction keeps exactly what it had.
+      const mine = await fresh()
+      const e = await make(), f = await make()
+      await asPlugin(mine, async () => {
+        Object.assign(mine, { transactionID: await payload.db.beginTransaction?.() })
+        const had = mine.transactionID
+        expect(await linkTrusted(payload, { accounts: [e.id, f.id], by: by.id, req: mine })).toMatchObject({ ok: true })
+        expect(mine.transactionID).toBe(had)
+        if (had) await payload.db.commitTransaction?.(had as never)
+        delete (mine as { transactionID?: unknown }).transactionID
+      })
+    })
+
+    it('the account changes (unlink, decouple) hand a req back as it was too', async () => {
+      const [a, b] = [await make(), await make()]
+      await setOf([a, b])
+      const req = await reqAs(a)
+      delete (req as { transactionID?: unknown }).transactionID
+      expect(await unlinkAccount(req, { account: b.id })).toMatchObject({ ok: true })
+      expect(req.transactionID, 'unlink').toBeUndefined()
+      const [c, d] = [await make(), await make()]
+      const linking = await reqAs(null)
+      delete (linking as { transactionID?: unknown }).transactionID
+      expect(await linkAccounts(linking, { account: c.id, with: d.id })).toMatchObject({ ok: true })
+      expect(linking.transactionID, 'linkAccounts').toBeUndefined()
+      const lone = await reqAs(a)
+      delete (lone as { transactionID?: unknown }).transactionID
+      expect(await unlinkAccount(lone, { account: b.id })).toMatchObject({ ok: false })
+      expect(lone.transactionID, 'refusal').toBeUndefined()
+    })
+
     it('links vetted accounts as approved, records who vetted them, and tells onEvent', async () => {
       const a = await make(), b = await make(), by = await make()
       const r = await linkTrusted(payload, { accounts: [a.id, b.id], by: by.id })

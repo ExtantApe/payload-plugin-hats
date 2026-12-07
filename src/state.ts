@@ -189,6 +189,17 @@ const lastTx = new WeakMap<object, string | number>()
 // Payload leaves a promise in `transactionID` while one starts (and for good on a database without transactions). It
 // may come from another realm, so it's recognized by its `then`, and only a string or number counts as a transaction.
 const thenable = (t: unknown): t is PromiseLike<unknown> => typeof (t as { then?: unknown } | null)?.then === 'function'
+/**
+ * Takes the `transactionID` off a `req` that came in without one. Payload's `initTransaction` leaves a promise there
+ * for good on a database that has no transactions, and a request must leave as it arrived. A req that came with a
+ * transaction is left alone: the host owns it, and if the database ended it, it stays ended.
+ */
+export function restoreTransaction(req: PayloadRequest, before: unknown) {
+  if (before) return
+  if (before === undefined) delete (req as { transactionID?: unknown }).transactionID
+  else (req as { transactionID?: unknown }).transactionID = before
+}
+
 const liveTx = (req: PayloadRequest) => {
   const t = req.transactionID as unknown
   return (typeof t === 'string' && t !== '') || typeof t === 'number' ? t : undefined

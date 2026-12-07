@@ -483,8 +483,8 @@ describe('the note and the scrim', () => {
   const src = (f: string) => readFileSync(new URL(`../src/client/${f}`, import.meta.url), 'utf8')
   it('keeps a note with a way back until it is dismissed, and leaves focus alone', () => {
     const note = src('SwitchedNote.tsx')
-    expect(note).toContain('if (!note || note.back || held || noteError) return')
-    expect(note).toContain('if (!found.back) heading = setTimeout(toHeading, 300)')
+    expect(note).toContain('if (!note || note.back || home || held || noteError) return')
+    expect(note).toContain('if (!found.back && !wayHome) heading = setTimeout(toHeading, 300)')
   })
   it('closes the scrim on click, not pointerdown', () => {
     const sw = src('HatSwitcher.tsx')

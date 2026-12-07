@@ -20,7 +20,7 @@ export const refuse = (message: string, status = 403, reason?: string): never =>
 }
 
 /** The acting account, its full record (all roles, not the hat), and the session's hat state. */
-export async function actor(req: PayloadRequest, noSession = 400, checkFirst = true) {
+export async function actor(req: PayloadRequest, noSession = 400, checkFirst = true, wayHome = false) {
   const opts = hatsOptions(req.payload)
   const user = req.user as HatsUser | null
   if (!user || user.collection !== opts.users) refuse('Sign in first.', 401, 'signIn')
@@ -29,13 +29,21 @@ export async function actor(req: PayloadRequest, noSession = 400, checkFirst = t
   const full = await loadUser(req, String(user!.id))
   if (!full) refuse('Sign in first.', 401, 'signIn')
   const person = state!.via ?? String(user!.id)
+  let home: { account: string; label: string; hat: string } | null = null
   // A switched session answers for the person who first signed in, so one the host has since disabled or marked a minor
   // gets nothing from the plugin's own endpoints. The switch and the sign-in read ask for themselves, so they pass false.
   if (checkFirst && person !== String(user!.id)) {
     const first = await loadUser(req, person)
-    if (!first || (await disabledState(opts, req, first)) !== 'no' || !(await mayBeLinked(opts, req, first))) refuse('That isn’t available for this account.', 403, 'notAvailable')
+    if (!first) refuse('That isn’t available for this account.', 403, 'notAvailable')
+    if ((await disabledState(opts, req, first!)) !== 'no') refuse('That isn’t available for this account.', 403, 'notAvailable')
+    if (!(await mayBeLinked(opts, req, first!))) {
+      // A first signer the host rules out gets nothing but the way back to their own account, and only the menu read asks for it.
+      const hat = opts.hatsOf(first!)[0]
+      if (!wayHome || !hat || !isOffered(hat)) refuse('That isn’t available for this account.', 403, 'notAvailable')
+      home = { account: String(first!.id), label: labelOf(first!), hat: hat!.id }
+    }
   }
-  return { opts, user: user!, full: full!, state: state!, person }
+  return { opts, user: user!, full: full!, state: state!, person, home }
 }
 
 export const loadUser = async (req: PayloadRequest, id: string) =>
@@ -92,8 +100,13 @@ const me: Endpoint = {
   method: 'get',
   handler: async (req) => {
     if (!req.user) return json({ signedIn: false })
-    const { opts, full, state, person } = await actor(req)
+    const { opts, full, state, person, home } = await actor(req, 400, true, true)
     const hats = opts.hatsOf(full)
+    if (home) {
+      // The person who first signed in is ruled out from linking now: the menu holds only the way back to their own account.
+      const worn = wornHat(hats, state.hat ? { hat: state.hat, via: state.via } : null) ?? hats.at(-1) ?? null
+      return json({ signedIn: true, account: { id: full.id, label: labelOf(full) }, signedInAs: person, hat: worn?.id ?? null, hats: [], linked: [], link: null, set: [], canLink: false, showSwitch: false, maxLinked: opts.maxLinked, home })
+    }
     const { link, linked } = await linkedAccounts(req, String(full.id))
     const worn = wornHat(hats, state.hat ? { hat: state.hat, via: state.via } : null) ?? hats.at(-1) ?? null
     const s = await sessionBySid(req.payload, state.sid, req)

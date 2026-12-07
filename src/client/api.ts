@@ -19,6 +19,11 @@ export type HatsMenu =
       canLink: boolean
       showSwitch: boolean
       maxLinked: number
+      /**
+       * Present only in a switched session whose first signer the site has since ruled out of linking. The one thing it
+       * can do is switch back to the account they signed in with: `account` and `hat` are what to send.
+       */
+      home?: { account: string; label: string; hat: string }
     }
 
 export type Answer = { ok: boolean; status: number; message: string; reason?: string; needsCode?: boolean; body: Record<string, unknown> }
@@ -83,6 +88,8 @@ export const defaultText = {
   anotherWay: 'Use another way',
   nowActing: (hat: string) => `Now acting as ${hat}.`,
   switchBack: (hat: string) => `Switch back to ${hat}.`,
+  /** The way home in a switched session that can do nothing else: the account the person first signed in with. */
+  switchHome: (account: string) => `Switch back to your own account, ${account}.`,
   dismiss: 'Dismiss',
   actAs: 'Act as',
   asksForCode: 'asks for a code',

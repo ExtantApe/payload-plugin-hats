@@ -45,7 +45,7 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
   const mail: { to: string; text: string }[] = []
   const events: HatsEvent[] = []
   const actions: HatsAction[] = []
-  const answers: { blocked?: (req: PayloadRequest, info?: { action: HatsAction }) => unknown; linkable?: (u: U) => unknown; isDisabled?: (u: U) => unknown; limit?: () => unknown } = {}
+  const answers: { blocked?: (req: PayloadRequest, info?: { action: HatsAction }) => unknown; linkable?: (u: U) => unknown; isDisabled?: (u: U) => unknown; limit?: () => unknown; stepUp?: () => unknown } = {}
   /** Holds every write to the named collections until `need` callers are waiting, so their reads all came first. */
   const gate = { on: false, need: 2, waiting: [] as (() => void)[], collections: [MEMBERS, LINKS] as string[] }
 
@@ -82,6 +82,8 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
             return answers.blocked ? (answers.blocked(req, info) as string | null) : null
           },
           limit: () => (answers.limit ? (answers.limit() as boolean) : true),
+          // No hat asks for a code unless a test says so.
+          stepUpWhen: () => (answers.stepUp ? (answers.stepUp() as boolean) : false),
           sendEmail: async ({ to, text }) => void mail.push({ to, text }),
           linkAnswerMs: 0,
           // (Each request logs that it finished after its answer; with no wait that is expected here.)
@@ -140,6 +142,18 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
     } catch (e) {
       const err = e as { status?: number; data?: { reason?: string }; message?: string }
       return { status: err.status ?? 500, reason: err.data?.reason ?? null, text: String(err.message), token: null }
+    }
+  }
+  // GET /hats as the browser holding `token` asks for it.
+  async function menuFor(u: U, token: string) {
+    const req = await reqAs(u, '/hats', {}, token)
+    Object.assign(req, { method: 'GET' })
+    try {
+      const res = await (payload.config.endpoints as Endpoint[]).find((e) => e.path === '/hats' && e.method === 'get')!.handler(req)
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> }
+    } catch (e) {
+      const err = e as { status?: number; data?: { reason?: string } }
+      return { status: err.status ?? 500, body: { reason: err.data?.reason ?? null } as Record<string, unknown> }
     }
   }
   const ask = async (from: U, email: string) => {
@@ -614,6 +628,47 @@ describe.each(MODES)('linking on %s', (mode: Mode) => {
       expect(await snap()).toEqual(before)
       // Back to the account they signed in with is allowed, so they are never stuck in the other person's session.
       expect(await switchSession(req, { account: a.id, hat: 'member' })).toMatchObject({ ok: true })
+    })
+
+    it('the menu offers the way home to a minor first signer, and only that, and the switch it names works', async () => {
+      const [a, b] = [await make(), await make()]
+      await setOf([a, b])
+      const first = await call('/hats/switch', a, { account: b.id, hat: 'member' }, await login(a))
+      expect(first.status).toBe(200)
+      const before = await menuFor(b, first.token!)
+      expect(before.status).toBe(200)
+      expect(before.body.home, 'no way home before the flag').toBeUndefined()
+      expect(before.body.showSwitch).toBe(true)
+      await flag(a, { minor: true })
+      const after = await menuFor(b, first.token!)
+      expect(after.status).toBe(200)
+      expect(after.body).toMatchObject({ signedIn: true, signedInAs: a.id, hats: [], linked: [], set: [], canLink: false, showSwitch: false, home: { account: a.id, label: a.email, hat: 'member' } })
+      const home = after.body.home as { account: string; hat: string }
+      const back = await call('/hats/switch', b, { account: home.account, hat: home.hat }, first.token!)
+      expect(back.status).toBe(200)
+      expect((await whoIs(back.token!))?.id).toBe(a.id)
+    })
+
+    it('offers no way home when the switch home would ask for a code, and the switch itself still refuses without one', async () => {
+      const [a, b] = [await make(), await make()]
+      await setOf([a, b])
+      const first = await call('/hats/switch', a, { account: b.id, hat: 'member' }, await login(a))
+      expect(first.status).toBe(200)
+      await flag(a, { minor: true })
+      answers.stepUp = () => true
+      const before = await snap()
+      expect(await menuFor(b, first.token!)).toMatchObject({ status: 403, body: { reason: 'notAvailable' } })
+      // The site has no second factor here, so the switch home refuses too; either way nothing changes.
+      const back = await call('/hats/switch', b, { account: a.id, hat: 'member' }, first.token!)
+      expect(back.status).toBe(403)
+      expect(await snap()).toEqual(before)
+      // An answer other than an exact false asks too.
+      for (const answer of [null, 0, '', 'no', undefined]) {
+        answers.stepUp = () => answer
+        expect((await menuFor(b, first.token!)).status, String(answer)).toBe(403)
+      }
+      answers.stepUp = () => false
+      expect((await menuFor(b, first.token!)).body.home).toMatchObject({ account: a.id, hat: 'member' })
     })
 
     it('a minor or disabled first signer approves, reads and deletes nothing in a switched session: approveLink, linkAccounts that approves and the collections all refuse', async () => {

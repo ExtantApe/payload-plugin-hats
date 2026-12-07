@@ -38,8 +38,17 @@ export async function actor(req: PayloadRequest, noSession = 400, checkFirst = t
     if ((await disabledState(opts, req, first!)) !== 'no') refuse('That isn’t available for this account.', 403, 'notAvailable')
     if (!(await mayBeLinked(opts, req, first!))) {
       // A first signer the host rules out gets nothing but the way back to their own account, and only the menu read asks for it.
-      const hat = opts.hatsOf(first!)[0]
+      const firstHats = opts.hatsOf(first!)
+      const hat = firstHats[0]
       if (!wayHome || !hat || !isOffered(hat)) refuse('That isn’t available for this account.', 403, 'notAvailable')
+      // No button when the switch home would ask for a code: the note has no code field, so the click could only fail.
+      // This asks exactly what the switch asks, from the hat worn now and with any remembered code.
+      const s = await sessionBySid(req.payload, state!.sid, req)
+      const ownHats = opts.hatsOf(full!)
+      const from = { user: user as HatsUser, hat: wornHat(ownHats, s)?.id ?? ownHats.at(-1)?.id ?? null }
+      const setId = await membershipOf(req, person).then((m) => (m?.status === 'approved' ? idOf(m.link) : null))
+      if ((await needsStepUp(opts, { req, from, target: first!, hats: firstHats, hat: hat! })) && !remembered(opts, s?.steppedUp, person, setId, hat!.id))
+        refuse('That isn’t available for this account.', 403, 'notAvailable')
       home = { account: String(first!.id), label: labelOf(first!), hat: hat!.id }
     }
   }

@@ -177,6 +177,54 @@ describe('the note belongs to the account that switched', () => {
   })
 })
 
+describe('the way home in the note', () => {
+  const homeMenu = { ...menu, account: { id: 'b2', label: 'staff@example.invalid' }, signedInAs: 'a1', hat: 'member', hats: [], linked: [], showSwitch: false, canLink: false, home: { account: 'a1', label: 'keeper@example.invalid', hat: 'member' } }
+  const switched = { user: 'b2', hatId: 'member', hat: 'Member', back: { id: 'curator', label: 'Curator' } }
+  const answer = (switchStatus: number, switchBody: unknown) => {
+    const calls: { url: string; body: unknown }[] = []
+    const f = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null })
+      return url.endsWith('/hats/switch') ? new Response(JSON.stringify(switchBody), { status: switchStatus }) : new Response(JSON.stringify(homeMenu))
+    })
+    vi.stubGlobal('fetch', f)
+    return calls
+  }
+  it('shows one button back to the first account, leaves out the hat’s own way back, and switches home with that account and hat', async () => {
+    const calls = answer(200, { ok: true })
+    const onSwitched = vi.fn()
+    saveNote(session(), switched)
+    render(<HatsSwitchedNote onSwitched={onSwitched} />)
+    const button = await screen.findByRole('button', { name: 'Switch back to your own account, keeper@example.invalid.' })
+    expect(screen.queryByText(/Switch back to Curator/)).toBeNull()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toHaveLength(2)
+    fireEvent.click(button)
+    await waitFor(() => expect(onSwitched).toHaveBeenCalled())
+    expect(calls.at(-1)).toEqual({ url: '/api/hats/switch', body: { account: 'a1', hat: 'member' } })
+  })
+  it('shows the server’s refusal in the note and keeps the button', async () => {
+    answer(403, { errors: [{ message: 'Switching isn’t available for that account.', data: { reason: 'notAvailable' } }] })
+    const onSwitched = vi.fn()
+    saveNote(session(), switched)
+    render(<HatsSwitchedNote onSwitched={onSwitched} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Switch back to your own account/ }))
+    expect(await screen.findByText(/Switching isn’t available for that account\./)).toBeTruthy()
+    expect(onSwitched).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: /Switch back to your own account/ })).toBeTruthy()
+  })
+  it('stays past noteMs until dismissed, and keeps focus where it was', async () => {
+    answer(200, { ok: true })
+    saveNote(session(), switched)
+    const before = document.activeElement
+    render(<HatsSwitchedNote noteMs={50} />)
+    await screen.findByRole('button', { name: /Switch back to your own account/ })
+    await new Promise((r) => setTimeout(r, 400))
+    expect(screen.getByText(/Now acting as Member\./)).toBeTruthy()
+    expect(document.activeElement).toBe(before)
+    fireEvent.click(screen.getByRole('button', { name: defaultText.dismiss }))
+    expect(screen.queryByText(/Now acting as/)).toBeNull()
+  })
+})
+
 describe('linked accounts focus (WCAG 2.4.3)', () => {
   const linked = {
     ...menu,

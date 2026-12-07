@@ -4,7 +4,7 @@ import { exactlyTrue } from './access.js'
 import { actor, asResult, blockedReason, labelOf, refuse } from './endpoints.js'
 import { disabledState, exactId, loadAccount, rowOf, rowsOf, type MemberRow } from './linking.js'
 import { revokeSessions } from './sessions.js'
-import { asPlugin, AuditFailed, COLLIDED, DISSOLVING, idOf, removeWhere, safeName, tell, unmarked, withMark, writeAudit } from './state.js'
+import { asPlugin, AuditFailed, COLLIDED, DISSOLVING, idOf, removeWhere, restoreTransaction, safeName, tell, unmarked, withMark, writeAudit } from './state.js'
 import { LINKS, MEMBERS, type HatsUser, type Refusal, type ResolvedHatsOptions } from './types.js'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -41,9 +41,11 @@ const collided = (error: unknown) => {
 }
 async function change<T>(req: PayloadRequest, retry: boolean, run: () => Promise<{ result: T; after?: () => Promise<unknown> }>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
-    const joined = Boolean(req.transactionID)
-    const started = await initTransaction(req)
+    const before = req.transactionID
+    const joined = Boolean(before)
+    let started = false
     try {
+      started = await initTransaction(req)
       const { result, after } = await run()
       if (started) await commitTransaction(req)
       await after?.()
@@ -55,8 +57,10 @@ async function change<T>(req: PayloadRequest, retry: boolean, run: () => Promise
       if (error instanceof AuditFailed) refuse('That couldn’t be recorded. Try again.', 500, 'auditFailed')
       // Only a transaction started here can be run again: one the host passed in is over once a write in it fails.
       if (!retry || !started || joined || attempt >= 2 || !collided(error)) throw error
-      await sleep(25 * (attempt + 1))
+    } finally {
+      restoreTransaction(req, before)
     }
+    await sleep(25 * (attempt + 1))
   }
 }
 

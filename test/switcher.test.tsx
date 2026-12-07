@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 import { defaultText, type MenuHat } from '../src/client/api.js'
 import { SwitcherView, type SwitcherViewProps } from '../src/client/HatSwitcher.js'
-import { HatsSwitchedNote } from '../src/client/SwitchedNote.js'
+import { HatsSwitchedNote, SwitchedNoteBanner } from '../src/client/SwitchedNote.js'
 import { actionFor, backHat, cleanCode, clip, currentHatOf, defaultOrder, dropNote, focusAfter, groupsOf, helpLine, NOTE_KEY, NOTE_SHOWN, noteWaiting, radioId, saveNote, shownGroups, takeNote, type SignedInMenu } from '../src/client/model.js'
 import { css } from '../src/client/styles.js'
 
@@ -483,8 +483,8 @@ describe('the note and the scrim', () => {
   const src = (f: string) => readFileSync(new URL(`../src/client/${f}`, import.meta.url), 'utf8')
   it('keeps a note with a way back until it is dismissed, and leaves focus alone', () => {
     const note = src('SwitchedNote.tsx')
-    expect(note).toContain('if (!note || note.back || held || noteError) return')
-    expect(note).toContain('if (!found.back) heading = setTimeout(toHeading, 300)')
+    expect(note).toContain('if (!note || note.back || home || held || noteError) return')
+    expect(note).toContain('if (!found.back && !wayHome) heading = setTimeout(toHeading, 300)')
   })
   it('closes the scrim on click, not pointerdown', () => {
     const sw = src('HatSwitcher.tsx')
@@ -509,6 +509,30 @@ describe('the note on the page', () => {
   it('words the note and the way back', () => {
     expect(defaultText.nowActing('Curator')).toBe('Now acting as Curator.')
     expect(defaultText.switchBack('Member')).toBe('Switch back to Member.')
+  })
+})
+
+describe('SwitchedNoteBanner', () => {
+  const note = { user: 'b2', hatId: 'member', hat: 'Member', back: { id: 'curator', label: 'Curator' }, at: 0 }
+  const home = { account: 'a1', label: 'keeper@example.invalid', hat: 'member' }
+  const buttons = (html: string) => [...html.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1])
+  it('with a way home, shows only that button and the dismiss, never the hat’s own way back', () => {
+    const html = renderToStaticMarkup(<SwitchedNoteBanner t={defaultText} note={note} home={home} error="" />)
+    expect(html).toContain('Now acting as Member.')
+    expect(buttons(html)).toEqual(['Switch back to your own account, keeper@example.invalid.', '<span aria-hidden="true">×</span>'])
+    expect(html).not.toContain('Switch back to Curator.')
+  })
+  it('without one, shows the hat’s way back, or no button at all when there is none', () => {
+    expect(renderToStaticMarkup(<SwitchedNoteBanner t={defaultText} note={note} home={null} error="" />)).toContain('Switch back to Curator.')
+    const none = renderToStaticMarkup(<SwitchedNoteBanner t={defaultText} note={{ ...note, back: null }} home={null} error="" />)
+    expect(buttons(none)).toHaveLength(1)
+    expect(none).not.toContain('Switch back')
+  })
+  it('uses the site’s words for the way home, and shows an error beside it', () => {
+    const t = { ...defaultText, switchHome: (a: string) => `Zurück zu ${a}.` }
+    const html = renderToStaticMarkup(<SwitchedNoteBanner t={t} note={note} home={home} error="Nope." />)
+    expect(html).toContain('Zurück zu keeper@example.invalid.')
+    expect(html).toContain('<span class="hats-sw-help"> Nope.</span>')
   })
 })
 

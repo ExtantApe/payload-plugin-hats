@@ -2,6 +2,13 @@
 
 Newest first.
 
+## 2026-12-07: the way home, transactions handed back, blocked and limit at startup (PR 21)
+
+- New promises: a switched session whose first signer `canBeLinked` rules out gets a menu with only `home`, and the note's one button switches there; no `home` when that switch would ask for a code; `req.transactionID` comes back as it came from the linking and account functions; a `blocked` or `limit` that isn't a function refuses to start.
+- Covered: `test/linking.test.ts`, each with and without transactions: the menu before and after the flag, the switch home, `stepUpWhen` answering `true`, `null`, `0`, `''`, `'no'` or nothing (no `home`, 403, nothing changes) and `false` (`home` back); the req tests for `linkTrusted`, `linkAccounts` and `unlinkAccount` after a success, a refusal and a throw. `test/startup-linking.test.ts`: nine bad values each for `blocked` and `limit`. `test/switcher.test.tsx`: `SwitchedNoteBanner` with and without `home`, translated words, the error. `test/a11y.test.tsx` (jsdom): the click sends `{ account, hat }`, a refusal shows the server's words, the note outlasts `noteMs` and keeps focus.
+- Gap found in review and closed: the menu offered `home` when the switch home would ask for a code, and the click could only fail. The step-up case fails without the fix.
+- Gaps skipped: the button in a real browser or with a screen reader; SQL adapters. Noted for later, outside this PR: `stepUpWhen` isn't type-checked at startup, and a timing test in `test/hats.test.ts` near line 1448 can fail on a loaded machine.
+
 ## 2026-12-06: server paths and the switch meet the shared check; startup fails closed
 
 - New promises: `linkAccounts`, `approveLink` and a repeat approval run the shared check; a switch is refused when the signed-in account or the target is a minor or disabled; a mistyped `canBeLinked` or `disable` refuses to start.

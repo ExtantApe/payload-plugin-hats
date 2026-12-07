@@ -1,7 +1,7 @@
 import { commitTransaction, createLocalReq, initTransaction, killTransaction, type Payload, type PayloadRequest } from 'payload'
 
 import { exactlyTrue } from './access.js'
-import { asPlugin, AuditFailed, DISSOLVING, hatsOptions, idOf, relId, removeWhere, tell, unmarked, withMark, writeAudit } from './state.js'
+import { asPlugin, AuditFailed, DISSOLVING, hatsOptions, idOf, relId, removeWhere, restoreTransaction, tell, unmarked, withMark, writeAudit } from './state.js'
 import { LINKS, MEMBERS, type HatsUser, type Refusal, type ResolvedHatsOptions } from './types.js'
 
 export type MemberRow = { id: string | number; link: unknown; user: unknown; status: string; confirmedAt?: string | null; approvedAt?: string | null; approvedBy?: unknown }
@@ -192,6 +192,7 @@ export async function linkTrusted(payload: Payload, input: LinkTrustedInput): Pr
 
   for (let attempt = 0; ; attempt++) {
     const { set, rows } = await plan()
+    const before = req.transactionID
     const started = await initTransaction(req)
     const undo: (() => Promise<unknown>)[] = []
     try {
@@ -250,6 +251,8 @@ export async function linkTrusted(payload: Payload, input: LinkTrustedInput): Pr
         throw new HatsRefusal('failed', 500, 'Hats: linkTrusted could not write the link.')
       }
       await sleep(25 * (attempt + 1))
+    } finally {
+      restoreTransaction(req, before)
     }
   }
 }

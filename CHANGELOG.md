@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2026-12-07)
 
 - **Three small fixes to linking. Not a security release.** No new collections or fields, so no migration.
   - **`req.transactionID` comes back as it came.** On a database with no transactions, Payload leaves a promise in `req.transactionID` after `initTransaction`. `linkAccounts`, `approveLink`, `linkTrusted` (when given a `req`) and the account functions (`unlinkAccount`, `decouple`, `disableAccount`, `disableAll`) left it there. They now remove it when the req came without one, on success, on refusal and on a throw. A transaction handed in on the req is not touched.

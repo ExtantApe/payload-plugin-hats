@@ -251,3 +251,8 @@ All in `test/hats.test.ts`, against a real Payload 3.92 on an in-memory MongoDB 
 ## 2026-12-03: release 0.7.0 limits
 
 - Gaps skipped, said in the 0.7.0 CHANGELOG: SQL and Postgres adapters (the pinned calls and the ended-transaction check run on MongoDB only); host-transaction races; a second loaded copy of the module, which would take the process-wide wrapping marker as done and skip its own pinning.
+
+## 2026-12-13
+
+- Gaps added to coverage in `test/pageTheme.test.ts`. The endpoint tests pin the original HTML and cover both palettes, partial palettes, malformed color fallback, the error, refusal and success pages, and response headers.
+- Skipped browser rendering and visual contrast checks. Palette fallback and odd theme values were added after the MFA review found the same gap there.

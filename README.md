@@ -88,6 +88,10 @@ Endpoints, under the API route:
 - `GET /hats/accounts` lists the acting account's linked accounts, as `listLinkedAccounts` does. A controller adds `?of=<account id>`.
 - `POST /hats/decouple { account? }` dissolves the whole set.
 
+**Confirmation page colors.** The optional `pageTheme` setting colors the plugin's confirmation form and result pages. Its shape is `{ light?: PageColors; dark?: PageColors }`. Each palette accepts optional `background`, `text` and `accent` colors in three-digit or six-digit hex. The exported `PageColors` type also accepts `muted`, which the pages ignore. Color Theory's `pageColors(theme)` from `@extantape/payload-plugin-color-theory/core` fits directly.
+
+Omit `pageTheme` to keep the existing colors. A missing color takes the built-in light color (or, in dark, the light palette's color). A palette with any invalid color falls back whole: the built-in colors for light, the light palette for dark. The plugin uses your colors as given and does not check their contrast, so check them yourself, in particular an exact-mode Color Theory accent, which fills the button. The themed pages have yet to be checked in a browser.
+
 Approvers approve in the admin, under Accounts → Linked accounts.
 
 The switch goes in the admin header (turn it off with `adminSwitch: false`). The plugin doesn't pass options such as `accountTitle` or `hatHelp` to the header switch, so a site that needs them sets `adminSwitch: false` and registers its own wrapper around `HatSwitcher`. For a site's own pages, `@extantape/payload-plugin-hats/client` has `HatSwitcher` for the header, `HatsSwitchedNote` for pages without a switch (mount it once in your layout, as `import { HatsSwitchedNote } from '@extantape/payload-plugin-hats/client'`, so a switch that lands on one of your own pages still shows its note), and `LinkedAccounts` for the account page. They need no Payload UI package.

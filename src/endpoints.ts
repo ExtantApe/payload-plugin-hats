@@ -554,15 +554,43 @@ const requestLink: Endpoint = {
 }
 
 
-const page = (title: string, body: string, status = 200) =>
-  new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222;background:#fff}button{font:inherit;padding:.6rem 1.2rem;border-radius:.4rem;border:1px solid #333;background:#222;color:#fff;cursor:pointer}button:focus-visible{outline:3px solid #c60;outline-offset:2px}@media (prefers-color-scheme:dark){body{color:#eee;background:#111}button{background:#eee;color:#111;border-color:#eee}}</style></head><body><main><h1>${title}</h1>${body}</main></body></html>`,
-    { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } },
-  )
+const defaultPageStyles = `body{font:1rem/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222;background:#fff}button{font:inherit;padding:.6rem 1.2rem;border-radius:.4rem;border:1px solid #333;background:#222;color:#fff;cursor:pointer}button:focus-visible{outline:3px solid #c60;outline-offset:2px}@media (prefers-color-scheme:dark){body{color:#eee;background:#111}button{background:#eee;color:#111;border-color:#eee}}`
+
+const pageColor = (value: unknown) =>
+  typeof value === 'string' && /^#[0-9a-f]{3}$|^#[0-9a-f]{6}$/i.test(value) ? value : undefined
+
+type PagePalette = { background: string; text: string; accent: string }
+
+// One palette. Any invalid value sends the whole palette to its fallback, so a bad value can't pair a host color with a default.
+function pagePalette(colors: unknown, fallback: PagePalette): PagePalette {
+  const o = colors && typeof colors === 'object' ? (colors as Record<string, unknown>) : {}
+  const given = [o.background, o.text, o.accent]
+  if (given.some((v) => v !== undefined && pageColor(v) === undefined)) return fallback
+  return { background: pageColor(given[0]) ?? fallback.background, text: pageColor(given[1]) ?? fallback.text, accent: pageColor(given[2]) ?? fallback.accent }
+}
+
+function themedPageStyles(theme: NonNullable<ResolvedHatsOptions['pageTheme']>) {
+  const lightPalette = pagePalette(theme.light, { background: '#fff', text: '#222', accent: '#222' })
+  const darkPalette = pagePalette(theme.dark, lightPalette)
+  const vars = (p: PagePalette) => `--bg:${p.background};--ink:${p.text};--accent:${p.accent}`
+  const light = vars(lightPalette)
+  const dark = vars(darkPalette)
+  const scheme = theme.dark && typeof theme.dark === 'object' ? 'color-scheme:light dark;' : ''
+  return `:root{${scheme}${light}}body{font:1rem/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:var(--ink);background:var(--bg)}button{font:inherit;padding:.6rem 1.2rem;border-radius:.4rem;border:1px solid #333;background:var(--accent);border-color:var(--accent);color:var(--bg);cursor:pointer}button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}@media (prefers-color-scheme: dark){:root{${dark}}}`
+}
+
+const makePage = (theme?: ResolvedHatsOptions['pageTheme']) => {
+  const styles = theme && typeof theme === 'object' && !Array.isArray(theme) ? themedPageStyles(theme) : defaultPageStyles
+  return (title: string, body: string, status = 200) =>
+    new Response(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title><style>${styles}</style></head><body><main><h1>${title}</h1>${body}</main></body></html>`,
+      { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } },
+    )
+}
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 /** GET /api/hats/confirm?token=…: a button, so a mail scanner opening the link doesn't confirm anything. */
-const confirmPage: Endpoint = {
+const confirmPage = (page: ReturnType<typeof makePage>): Endpoint => ({
   path: '/hats/confirm',
   method: 'get',
   handler: async (req) => {
@@ -572,10 +600,10 @@ const confirmPage: Endpoint = {
       `<p>Confirm that this account belongs to the person who asked to link it. An administrator reviews the link before it works.</p><form method="post"><input type="hidden" name="token" value="${esc(token)}"><button type="submit">Confirm</button></form>`,
     )
   },
-}
+})
 
 /** POST /api/hats/confirm (form or JSON { token }). */
-const confirm: Endpoint = {
+const confirm = (page: ReturnType<typeof makePage>): Endpoint => ({
   path: '/hats/confirm',
   method: 'post',
   handler: async (req) => {
@@ -702,7 +730,7 @@ const confirm: Endpoint = {
     await tell(req.payload, req, { type: 'link-confirmed', payload: req.payload, link: existing ?? made.link!, account })
     return thanks()
   },
-}
+})
 
 /** Whether `v` is an account id written the one way the users collection writes its ids. */
 export function exactId(req: PayloadRequest, opts: ResolvedHatsOptions, v: unknown): boolean {
@@ -752,5 +780,8 @@ const decouple: Endpoint = {
   },
 }
 
-export const hatEndpoints: Endpoint[] = [me, switchHat, requestLink, confirmPage, confirm, unlink, accounts, decouple]
+export function hatEndpoints(theme?: ResolvedHatsOptions['pageTheme']): Endpoint[] {
+  const page = makePage(theme)
+  return [me, switchHat, requestLink, confirmPage(page), confirm(page), unlink, accounts, decouple]
+}
 export { revokeSessions }

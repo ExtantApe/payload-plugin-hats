@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Security release: no. Host action: none. The optional `pageTheme` setting gives the confirmation form and result pages site colors in light and dark mode. A palette with any invalid color falls back whole (light to the built-in colors, dark to the light palette), so a bad value can't leave unreadable text. The plugin uses the host's colors as given and does not check their contrast; check an exact-mode Color Theory accent yourself. Tested: 14 tests in `test/pageTheme.test.ts` (original HTML unchanged, themed styles, partial and invalid palettes, odd theme values, result pages, headers). Not tested: in a browser, or with Color Theory running.
+
 ## 0.9.1 (2026-12-07)
 
 - **Three small fixes to linking. Not a security release.** No new collections or fields, so no migration.

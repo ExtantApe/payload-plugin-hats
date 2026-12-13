@@ -69,7 +69,7 @@ export const disableAccount = (req: PayloadRequest, input: DisableInput): Promis
 
 /** Disable every approved account in `account`'s set, with the same rules as `disableAccount`. An account still waiting in the set is never touched. */
 export const disableAll = (req: PayloadRequest, input: DisableInput): Promise<DisableResult> => runDisable(req, input, true)
-export type { AuditEntry, Hat, HatsAction, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, Refusal, StepUpContext } from './types.js'
+export type { AuditEntry, Hat, HatsAction, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, PageColors, Refusal, StepUpContext } from './types.js'
 
 /**
  * Hats for Payload. One person can link up to `maxLinked` accounts and switch between them, and an account that
@@ -183,7 +183,7 @@ export const hats =
         ),
         ...hatCollections(opts, sql),
       ],
-      endpoints: [...(config.endpoints ?? []), ...hatEndpoints],
+      endpoints: [...(config.endpoints ?? []), ...hatEndpoints(opts.pageTheme)],
       admin:
         opts.adminSwitch === false
           ? config.admin

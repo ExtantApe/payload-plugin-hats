@@ -50,7 +50,11 @@ export type HatsState = {
   link: string | null
 }
 
+export type PageColors = { background?: string; text?: string; accent?: string; muted?: string }
+
 export type HatsOptions = {
+  /** Colors the plugin's own pages only. Color Theory's `pageColors(theme)` fits this option. */
+  pageTheme?: { light?: PageColors; dark?: PageColors }
   /** The auth collection. Default `users`. */
   users?: string
   /**
@@ -212,7 +216,7 @@ export type HatsAction = 'list' | 'link' | 'confirm' | 'unlink' | 'decouple' | '
 /** A refusal from the linked-accounts API: a stable `reason`, the HTTP status a route would answer, and English words. */
 export type Refusal = { ok: false; status: number; reason: string; message: string }
 
-type Optional = 'stepUp' | 'stepUpWhen' | 'canApproveLinks' | 'blocked' | 'limit' | 'onEvent' | 'confirmURL' | 'canBeLinked' | 'disable' | 'canControlAccounts' | 'audit'
+type Optional = 'pageTheme' | 'stepUp' | 'stepUpWhen' | 'canApproveLinks' | 'blocked' | 'limit' | 'onEvent' | 'confirmURL' | 'canBeLinked' | 'disable' | 'canControlAccounts' | 'audit'
 export type ResolvedHatsOptions = Required<Omit<HatsOptions, Optional>> & Pick<HatsOptions, Optional>
 
 export const LINKS = 'hat-links'

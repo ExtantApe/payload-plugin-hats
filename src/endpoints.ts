@@ -575,7 +575,8 @@ function themedPageStyles(theme: NonNullable<ResolvedHatsOptions['pageTheme']>) 
   const vars = (p: PagePalette) => `--bg:${p.background};--ink:${p.text};--accent:${p.accent}`
   const light = vars(lightPalette)
   const dark = vars(darkPalette)
-  const scheme = theme.dark && typeof theme.dark === 'object' ? 'color-scheme:light dark;' : ''
+  // Only ask for dark browser controls when the dark palette really differs from the light one.
+  const scheme = dark !== light ? 'color-scheme:light dark;' : ''
   return `:root{${scheme}${light}}body{font:1rem/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:var(--ink);background:var(--bg)}button{font:inherit;padding:.6rem 1.2rem;border-radius:.4rem;border:1px solid #333;background:var(--accent);border-color:var(--accent);color:var(--bg);cursor:pointer}button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}@media (prefers-color-scheme: dark){:root{${dark}}}`
 }
 

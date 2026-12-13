@@ -90,7 +90,7 @@ Endpoints, under the API route:
 
 **Confirmation page colors.** The optional `pageTheme` setting colors the plugin's confirmation form and result pages. Its shape is `{ light?: PageColors; dark?: PageColors }`. Each palette accepts optional `background`, `text` and `accent` colors in three-digit or six-digit hex. The exported `PageColors` type also accepts `muted`, which the pages ignore. Color Theory's `pageColors(theme)` from `@extantape/payload-plugin-color-theory/core` fits directly.
 
-Omit `pageTheme` to keep the existing colors. A missing color takes the built-in light color (or, in dark, the light palette's color). A palette with any invalid color falls back whole: the built-in colors for light, the light palette for dark. The plugin uses your colors as given and does not check their contrast, so check them yourself, in particular an exact-mode Color Theory accent, which fills the button. The themed pages have yet to be checked in a browser.
+Omit `pageTheme` to keep the existing colors. Any `pageTheme` object, even an empty one, replaces the built-in dark mode: with no `dark` palette the page stays in the light palette on dark systems. A `pageTheme` with a getter that throws stops startup. A missing color takes the built-in light color (or, in dark, the light palette's color). A palette with any invalid color falls back whole: the built-in colors for light, the light palette for dark. The plugin uses your colors as given and does not check their contrast, so check them yourself, in particular an exact-mode Color Theory accent, which fills the button. The themed pages have yet to be checked in a browser.
 
 Approvers approve in the admin, under Accounts → Linked accounts.
 

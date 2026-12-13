@@ -76,7 +76,8 @@ describe('confirmation page theme', () => {
     const colors = { background: invalid, text: invalid, accent: invalid } as PageColors
     const response = await confirmPage({ pageTheme: { light: colors, dark: colors } })
     const html = await response.text()
-    expect(html).toContain(':root{color-scheme:light dark;--bg:#fff;--ink:#222;--accent:#222}')
+    expect(html).toContain(':root{--bg:#fff;--ink:#222;--accent:#222}')
+    expect(html).not.toContain('color-scheme:light dark')
     expect(html).toContain('@media (prefers-color-scheme: dark){:root{--bg:#fff;--ink:#222;--accent:#222}}')
     expect(html).not.toContain(String(invalid))
   })
@@ -113,5 +114,6 @@ describe('confirmation page theme', () => {
     const plain = await (await confirmPage({})).text()
     for (const odd of [true, 1, 'x', ['#fff'], () => 1]) expect(await (await confirmPage({ pageTheme: odd as never })).text()).toBe(plain)
     expect(await (await confirmPage({ pageTheme: { light: { accent: '#456' } } })).text()).not.toContain('color-scheme:light dark')
+    for (const dark of [{}, [], { background: 'red' }]) expect(await (await confirmPage({ pageTheme: { dark: dark as never } })).text()).not.toContain('color-scheme:light dark')
   })
 })

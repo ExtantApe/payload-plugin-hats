@@ -71,7 +71,7 @@ export const disableAccount = (req: PayloadRequest, input: DisableInput): Promis
 export const switchEntry = (setting: HatsOptions['adminSwitch']): string | { path: string; clientProps: Record<string, unknown> } => {
   const path = '@extantape/payload-plugin-hats/client#HatSwitcher'
   if (!setting || typeof setting !== 'object') return path
-  const strings = (o: unknown) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'string'))
+  const strings = (o: unknown) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'string' && v.trim() !== ''))
   const clientProps: Record<string, unknown> = {}
   const hatHelp = strings(setting.hatHelp)
   const accountTitles = strings(setting.accountTitles)

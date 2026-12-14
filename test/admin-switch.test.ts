@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { hats, switchEntry } from '../src/index.js'
-import { groupsOf } from '../src/client/model.js'
+import { groupsOf, helpLine } from '../src/client/model.js'
 
 const PATH = '@extantape/payload-plugin-hats/client#HatSwitcher'
 const base = { hatsOf: () => [], wear: () => ({}), sendEmail: async () => {} }
@@ -31,6 +31,18 @@ describe('admin header switch: text for the switch', () => {
     expect(entry).toEqual({ path: PATH, clientProps: { hatHelp: { a: 'ok' } } })
     expect(switchEntry({ hatHelp: (() => 'x') as never })).toBe(PATH)
     expect(switchEntry({})).toBe(PATH)
+  })
+
+  it('drops empty or blank text, so a heading can never come out blank', () => {
+    expect(switchEntry({ accountTitles: { current: '', linked: '  ' }, hatHelp: { a: '' } })).toBe(PATH)
+    expect(switchEntry({ accountTitles: { current: '', linked: 'Other' } })).toEqual({ path: PATH, clientProps: { accountTitles: { linked: 'Other' } } })
+  })
+
+  it('reads a hat’s help line only from the site’s own keys, never from Object.prototype', () => {
+    const hat = { id: 'toString' } as never
+    const group = { id: 1, email: 'a@example.com', hats: [], current: true } as never
+    expect(helpLine({ admin: 'Full access' }, hat, group)).toBeUndefined()
+    expect(helpLine({ toString: 'Own line' }, hat, group)).toBe('Own line')
   })
 })
 

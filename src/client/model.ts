@@ -29,7 +29,7 @@ export type HatHelp = Record<string, string> | ((hat: MenuHat, account: AccountI
 /** The helper line for one hat on one account's group, if the site gave one. */
 export function helpLine(help: HatHelp | undefined, hat: MenuHat, group: Group): string | undefined {
   if (!help) return undefined
-  const line = typeof help === 'function' ? help(hat, { id: group.id, label: group.email, hats: group.hats, current: group.current }) : help[hat.id]
+  const line = typeof help === 'function' ? help(hat, { id: group.id, label: group.email, hats: group.hats, current: group.current }) : Object.hasOwn(help, hat.id) ? help[hat.id] : undefined
   return line || undefined
 }
 

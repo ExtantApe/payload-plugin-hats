@@ -2,6 +2,13 @@
 
 Newest first.
 
+## 2026-12-14: LinkedAccounts headingLevel (PR 26)
+
+- **Promise:** `headingLevel` takes `h2` (default), `h3` or `none`; any other value falls back to `h2`, and only the two known tags are ever rendered. `none` drops the heading and the intro paragraph takes focus.
+- **Covered** (`test/a11y.test.tsx`, 4 tests): the default h2, h3, none (no heading, no accessible name on the section, intro focus), and the fallback for `h5`. The h3 and none tests fail on the old component; the fallback test fails on a version that passes the prop through as the tag.
+- **Added in review:** a probe of 24 values (undefined, `H3`, `'none '`, `script`, markup, null, numbers, objects) gave exactly one heading each, and never a script, iframe or img tag.
+- **Gaps skipped:** a screen reader or browser check. `headingClassName` is ignored with `none`; the README does not say so yet.
+
 ## 2026-12-13: adminSwitch text for the header switch (K1017)
 
 - **Covered, added** (`test/admin-switch.test.ts`): default and `true` register the plain path; `false` registers nothing; text is passed as client props; functions and non-text values never reach the config; the switch headings follow `accountTitles`, fall back to the defaults, and `accountTitle` wins.

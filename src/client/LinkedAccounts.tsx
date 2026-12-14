@@ -23,7 +23,12 @@ const s = {
  * The account-page section for linking: the accounts in your set and where each stands, a form to ask for another,
  * and unlinking (it ends any session switched through that account straight away).
  */
-export function LinkedAccounts({ apiRoute = '/api', text, headingClassName }: { apiRoute?: string; text?: Partial<HatsText>; headingClassName?: string }) {
+export function LinkedAccounts({ apiRoute = '/api', text, headingClassName, headingLevel = 'h2' }: {
+  apiRoute?: string
+  text?: Partial<HatsText>
+  headingClassName?: string
+  headingLevel?: 'h2' | 'h3' | 'none'
+}) {
   const t = { ...defaultText, ...text }
   const api = hatsApi(apiRoute, t)
   const [menu, setMenu] = useState<HatsMenu | null>(null)
@@ -69,19 +74,25 @@ export function LinkedAccounts({ apiRoute = '/api', text, headingClassName }: { 
     setBusy(false)
     setUnlinking(null)
     if (res.ok && res.body.signedOut) return window.location.reload()
-    // The row is gone after an unlink, so focus goes to the list's heading; after a refusal, back to that row's button.
+    // After an unlink, focus goes to the heading or intro. After a refusal, it returns to the row's button.
     focusNext.current = res.ok ? `${id}-h` : `${id}-unlink-${account}`
     setSaid(res.ok ? (you ? t.youUnlinked : t.unlinked) : res.message)
     await reload()
   }
 
+  const showHeading = headingLevel !== 'none'
+  const Heading = headingLevel === 'h3' ? 'h3' : 'h2'
+  const headingId = `${id}-h`
+
   return (
-    <section aria-labelledby={`${id}-h`}>
+    <section aria-labelledby={showHeading ? headingId : undefined}>
       <style>{linkedCss}</style>
-      <h2 id={`${id}-h`} className={headingClassName} tabIndex={-1}>
-        {t.linkedHeading}
-      </h2>
-      <p style={s.note}>{t.linkedIntro(menu.maxLinked)}</p>
+      {showHeading && (
+        <Heading id={headingId} className={headingClassName} tabIndex={-1}>
+          {t.linkedHeading}
+        </Heading>
+      )}
+      <p style={s.note} id={showHeading ? undefined : headingId} tabIndex={showHeading ? undefined : -1}>{t.linkedIntro(menu.maxLinked)}</p>
       {menu.set.length ? (
         <ul style={s.list}>
           {menu.set.map((m) => (

@@ -2,6 +2,11 @@
 
 Newest first.
 
+## 2026-12-13: adminSwitch text for the header switch (K1017)
+
+- **Covered, added** (`test/admin-switch.test.ts`): default and `true` register the plain path; `false` registers nothing; text is passed as client props; functions and non-text values never reach the config; the switch headings follow `accountTitles`, fall back to the defaults, and `accountTitle` wins.
+- **Skipped:** the rendered header switch in a browser (the existing switcher tests cover the panel itself).
+
 ## 2026-12-07: the way home, transactions handed back, blocked and limit at startup (PR 21)
 
 - New promises: a switched session whose first signer `canBeLinked` rules out gets a menu with only `home`, and the note's one button switches there; no `home` when that switch would ask for a code; `req.transactionID` comes back as it came from the linking and account functions; a `blocked` or `limit` that isn't a function refuses to start.

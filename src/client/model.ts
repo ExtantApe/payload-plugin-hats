@@ -13,6 +13,8 @@ export type AccountInfo = { id: string | number; label: string; hats: MenuHat[];
 export type SwitcherOptions = {
   /** The heading for an account's group. Default: "This account" for the current one, "Linked account" for others. */
   accountTitle?: (account: AccountInfo) => string
+  /** The same two headings as plain text, for a switch that can't be given a function (the admin header). `accountTitle` wins when both are set. */
+  accountTitles?: { current?: string; linked?: string }
   /**
    * One helper line under each hat: by hat id, or a function of the hat and its account (so the same hat can read
    * differently on different accounts). A hat with none shows no line.
@@ -69,7 +71,7 @@ export const wornIsRow = (menu: SignedInMenu, current: MenuHat | undefined) => B
 /** The groups, current account first, then linked accounts in the order the server gives. */
 export function groupsOf(menu: SignedInMenu, opts: SwitcherOptions = {}, words: { accountThis: string; accountLinked: string } = { accountThis: 'This account', accountLinked: 'Linked account' }): Group[] {
   const order = opts.orderHats ?? defaultOrder
-  const title = opts.accountTitle ?? ((a: AccountInfo) => (a.current ? words.accountThis : words.accountLinked))
+  const title = opts.accountTitle ?? ((a: AccountInfo) => (a.current ? (opts.accountTitles?.current ?? words.accountThis) : (opts.accountTitles?.linked ?? words.accountLinked)))
   const one = (id: string | number, email: string, hats: MenuHat[], current: boolean): Group => ({
     account: current ? undefined : id,
     id,

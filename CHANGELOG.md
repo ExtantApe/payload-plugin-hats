@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`adminSwitch` takes plain text for the header switch.** `adminSwitch: { hatHelp, accountTitles }` passes a helper line per hat and the headings for the current and linked account groups to the switch in the admin header. Before, a site that wanted either had to turn the header switch off and write its own wrapper. Functions still need that wrapper, and anything that isn't text is dropped. `HatSwitcher` also accepts `accountTitles`. Security release: no. Host action: none. Tested: 6 tests in `test/admin-switch.test.ts` (default and off, text passed on, non-text dropped, headings, `accountTitle` still wins). Not tested: in a browser.
 - Security release: no. Host action: none. The optional `pageTheme` setting gives the confirmation form and result pages site colors in light and dark mode. A palette with any invalid color falls back whole (light to the built-in colors, dark to the light palette), so a bad value can't leave unreadable text. The plugin uses the host's colors as given and does not check their contrast; check an exact-mode Color Theory accent yourself. Tested: 14 tests in `test/pageTheme.test.ts` (original HTML unchanged, themed styles, partial and invalid palettes, odd theme values, result pages, headers). Not tested: in a browser, or with Color Theory running.
 
 ## 0.9.1 (2026-12-07)

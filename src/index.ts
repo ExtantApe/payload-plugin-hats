@@ -67,6 +67,19 @@ export const decouple = (req: PayloadRequest, input: { account?: string | number
  */
 export const disableAccount = (req: PayloadRequest, input: DisableInput): Promise<DisableResult> => runDisable(req, input, false)
 
+/** The header switch as the admin config names it: a plain path, or with the site's text as client props. Only strings are passed on. */
+export const switchEntry = (setting: HatsOptions['adminSwitch']): string | { path: string; clientProps: Record<string, unknown> } => {
+  const path = '@extantape/payload-plugin-hats/client#HatSwitcher'
+  if (!setting || typeof setting !== 'object') return path
+  const strings = (o: unknown) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'string'))
+  const clientProps: Record<string, unknown> = {}
+  const hatHelp = strings(setting.hatHelp)
+  const accountTitles = strings(setting.accountTitles)
+  if (Object.keys(hatHelp).length) clientProps.hatHelp = hatHelp
+  if (Object.keys(accountTitles).length) clientProps.accountTitles = accountTitles
+  return Object.keys(clientProps).length ? { path, clientProps } : path
+}
+
 /** Disable every approved account in `account`'s set, with the same rules as `disableAccount`. An account still waiting in the set is never touched. */
 export const disableAll = (req: PayloadRequest, input: DisableInput): Promise<DisableResult> => runDisable(req, input, true)
 export type { AuditEntry, Hat, HatsAction, HatsEvent, HatsOptions, HatsState, HatsUser, LinkSource, PageColors, Refusal, StepUpContext } from './types.js'
@@ -187,7 +200,7 @@ export const hats =
       admin:
         opts.adminSwitch === false
           ? config.admin
-          : { ...config.admin, components: { ...config.admin?.components, actions: [...(config.admin?.components?.actions ?? []), '@extantape/payload-plugin-hats/client#HatSwitcher'] } },
+          : { ...config.admin, components: { ...config.admin?.components, actions: [...(config.admin?.components?.actions ?? []), switchEntry(opts.adminSwitch)] } },
       custom: { ...config.custom, hats: opts },
       onInit: async (payload) => {
         unmarkForeignHooks(payload)

@@ -169,8 +169,13 @@ export type HatsOptions = {
   confirmURL?: (args: { req: PayloadRequest; token: string }) => string
   /** Called after anything the audit log should know: linking, approving, unlinking, switching, revoking. */
   onEvent?: (event: HatsEvent) => void | Promise<void>
-  /** Put the switch in the admin header. Default true. */
-  adminSwitch?: boolean
+  /**
+   * Put the switch in the admin header. Default true. Pass an object to give the header switch plain text:
+   * `hatHelp` (a helper line per hat id) and `accountTitles` (the heading of the current and of linked account groups).
+   * Only text can go here, because Payload can't pass a function to a component named in the config. A site that
+   * needs a function sets `adminSwitch: false` and registers its own wrapper around `HatSwitcher`.
+   */
+  adminSwitch?: boolean | { hatHelp?: Record<string, string>; accountTitles?: { current?: string; linked?: string } }
   /** Hours a confirmation link works. Default 24. */
   confirmHours?: number
   /**

@@ -36,8 +36,9 @@ export function stepUpTries(payload: Payload, person: string, target: string) {
     /** Records one try or send, then counts it with every other one in its window (this one included). */
     async add(kind: Kind) {
       const now = Date.now()
-      // Rows for this pair whose window is over can't matter: they go here, so the records stay few.
-      await payload.delete({ collection: SESSIONS as never, where: { and: [{ link: { in: [TRY, SEND] } }, { user: { equals: target } }, { via: { equals: person } }, { expiresAt: { less_than: new Date(now).toISOString() } }] }, overrideAccess: true })
+      // Rows for this pair whose window is over can't matter: they go here, so the records stay few. Two sweeps at
+      // once can collide, and the count skips old rows anyway, so a sweep that fails is left for the next one.
+      await payload.delete({ collection: SESSIONS as never, where: { and: [{ link: { in: [TRY, SEND] } }, { user: { equals: target } }, { via: { equals: person } }, { expiresAt: { less_than: new Date(now).toISOString() } }] }, overrideAccess: true }).catch(() => {})
       const row = (await payload.create({
         collection: SESSIONS as never,
         data: { sid: `hats-try:${newToken()}`, user: target, via: person, link: kind, revokedAt: new Date(now).toISOString(), expiresAt: new Date(now + TRIES_MINUTES * 60_000).toISOString() } as never,
@@ -49,9 +50,10 @@ export function stepUpTries(payload: Payload, person: string, target: string) {
     async drop(id: string | number) {
       await payload.delete({ collection: SESSIONS as never, where: { id: { equals: id } }, overrideAccess: true })
     },
-    /** A good code clears the wrong ones before it, for this person and this account. */
+    /** A good code clears the wrong ones before it, for this person and this account. A clear that fails leaves the
+     * count higher until its window ends, which is the safe side, so it doesn't undo a good code. */
     async clear(kind: Kind) {
-      await payload.delete({ collection: SESSIONS as never, where: of(kind), overrideAccess: true })
+      await payload.delete({ collection: SESSIONS as never, where: of(kind), overrideAccess: true }).catch(() => {})
     },
   }
 }

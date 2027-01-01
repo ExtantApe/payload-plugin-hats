@@ -174,6 +174,27 @@ describe('step-up code limits', () => {
     expect((await whoIs(withURL, token))!.id).toBe(u.id)
   })
 
+  it('refuses the switch when a try can’t be recorded, and verify is never asked', async () => {
+    const { token } = await steppedDown()
+    const create = vi.spyOn(withURL, 'create').mockRejectedValueOnce(new Error('made-up failure'))
+    try {
+      expect(await sw(withURL, token, { hat: 'admin', code: CODE })).toEqual({ ok: false, status: 500, reason: 'failed' })
+      expect(verified).toEqual([])
+    } finally {
+      create.mockRestore()
+    }
+  })
+
+  it('still checks a good code when clearing old rows fails', async () => {
+    const { token } = await steppedDown()
+    const remove = vi.spyOn(withURL, 'delete').mockRejectedValue(new Error('made-up write conflict') as never)
+    try {
+      expect(await sw(withURL, token, { hat: 'admin', code: CODE })).toEqual({ ok: true })
+    } finally {
+      remove.mockRestore()
+    }
+  })
+
   it(`lets at most ${CODE_TRIES} of many tries sent at once reach verify`, async () => {
     const { token } = await steppedDown()
     const results = await Promise.all(Array.from({ length: CODE_TRIES * 3 }, () => sw(withURL, token, { hat: 'admin', code: '000000' })))

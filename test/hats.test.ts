@@ -589,7 +589,7 @@ describe('only an exact true from the site’s checks', () => {
       expect(res.body.data?.reason, `verify: ${what}`).toBe('wrongCode')
       expect((await whoIs(token))!.level, `verify: ${what}`).toBe('member')
       // Each answer is a wrong code, and more of them than the limit on wrong codes allows: the count starts again
-      // for each, so this test stays about the answers (the limit has its own tests in confirm-and-codes.test.ts).
+      // for each, so this test stays about the answers (the limit has its own tests in code-limits.test.ts).
       await payload.delete({ collection: SESSIONS as never, where: { link: { equals: TRY } }, overrideAccess: true })
     }
     const sid = hatsStateOf(await whoIs(token))!.sid

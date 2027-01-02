@@ -6,6 +6,7 @@ import { runDecouple, runList, runUnlink } from './accounts.js'
 import { checkLink, disabledState, exactId as exactAccountId, loadAccount, mayBeLinked, overFull, rowOf, rowsOf, setStands } from './linking.js'
 import { cleanupSessions, isOffered, revokeSessions, revokeSid, sessionBySid, sharedLink, tombstone, wornHat } from './sessions.js'
 import { memoryKey, needsStepUp, remembered } from './stepup.js'
+import { CODE_SENDS, CODE_TRIES, SEND, stepUpTries, TRY } from './tries.js'
 import { asPlugin, DISSOLVING, hashToken, hatsOptions, hatsStateOf, idOf, newToken, relId, removeWhere, safeName, tell, trackWork, unmarked, withMark } from './state.js'
 import { LINKS, MEMBERS, REQUESTS, SESSIONS, type Hat, type HatsAction, type HatsUser, type Refusal, type ResolvedHatsOptions } from './types.js'
 
@@ -199,6 +200,13 @@ function ownOrigins(req: PayloadRequest): string[] {
   return out
 }
 
+/** The other origins the host told Payload to trust, by name: its `csrf` list and its `cors` origins. `*` names none. */
+function listedOrigins(req: PayloadRequest): string[] {
+  const { cors, csrf } = (req.payload?.config ?? {}) as { cors?: unknown; csrf?: unknown }
+  const origins = (v: unknown): string[] => (Array.isArray(v) ? v.filter((o): o is string => typeof o === 'string' && o !== '*' && o !== '') : [])
+  return [...origins(csrf), ...origins(Array.isArray(cors) ? cors : (cors as { origins?: unknown } | undefined)?.origins)]
+}
+
 /** Reads a header from a Headers instance or a plain object (any key case). Null for anything else, which is refused as cross-site. */
 function headerReader(h: unknown): ((name: string) => string | null) | null {
   if (h instanceof Headers) return (name) => h.get(name)
@@ -216,15 +224,20 @@ function headerReader(h: unknown): ((name: string) => string | null) | null {
   }
 }
 
-/** A switch only comes from the site's own POST: any other method, a foreign Origin or a Sec-Fetch-Site other than same-origin is refused. */
-function refuseCrossSite(req: PayloadRequest) {
-  if (String(req.method ?? '').toUpperCase() !== 'POST') refuse('Switching needs a POST from this site.', 405, 'notPost')
+/**
+ * A switch, and a link, unlink or decouple through the endpoints, only comes from the site's own POST: any other
+ * method, a foreign Origin or a Sec-Fetch-Site other than same-origin is refused. `what` names the action in the message.
+ * `trusted` origins also pass: link, unlink and decouple give the ones the host listed in Payload's `csrf` and `cors`.
+ */
+function refuseCrossSite(req: PayloadRequest, what = 'Switching', trusted: string[] = []) {
+  if (String(req.method ?? '').toUpperCase() !== 'POST') refuse(`${what} needs a POST from this site.`, 405, 'notPost')
   const header = headerReader(req.headers)
-  if (!header) return refuse('Switching must come from this site.', 403, 'crossSite') // no headers to check, so no way to tell: refused
+  if (!header) return refuse(`${what} must come from this site.`, 403, 'crossSite') // no headers to check, so no way to tell: refused
   const origin = header('origin')
-  if (origin != null && !ownOrigins(req).includes(origin)) refuse('Switching must come from this site.', 403, 'crossSite')
+  if (origin != null && trusted.includes(origin)) return
+  if (origin != null && !ownOrigins(req).includes(origin)) refuse(`${what} must come from this site.`, 403, 'crossSite')
   const fetchSite = header('sec-fetch-site')
-  if (fetchSite != null && fetchSite !== 'same-origin') refuse('Switching must come from this site.', 403, 'crossSite')
+  if (fetchSite != null && fetchSite !== 'same-origin') refuse(`${what} must come from this site.`, 403, 'crossSite')
 }
 
 /**
@@ -238,6 +251,8 @@ export function loginBar(payload: PayloadRequest['payload'], opts: ResolvedHatsO
   if (auth.verify && (account as { _verified?: unknown })._verified === false) return 'unverified'
   return null
 }
+
+const TOO_MANY_CODES = 'Too many codes were tried for that account. Try again in a few minutes.'
 
 async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<SwitchResult> {
   refuseCrossSite(req)
@@ -300,20 +315,42 @@ async function switchCore(req: PayloadRequest, body: SwitchInput): Promise<Switc
     const stepUp = opts.stepUp!
     const ctx = { signedIn: (person === current ? full : await loadUser(req, person)) ?? full, set: setId, hat: hat!.id }
     if (!(await exactlyTrue(() => stepUp.available(target!, ctx)))) refuse('Set up two-step sign-in on that account first.', 403, 'setUpTwoStep')
+    // Wrong codes are counted per person who signed in and per account, in the database, so they hold across sessions
+    // and server instances. After CODE_TRIES in TRIES_MINUTES the switch answers tooMany, a good code included, and no
+    // code is sent. A count that can't be read or written refuses the switch.
+    const tries = stepUpTries(req.payload, person, to)
+    if ((await tries.count(TRY)) >= CODE_TRIES) refuse(TOO_MANY_CODES, 429, 'tooMany')
     const code = typeof body.code === 'string' ? body.code.trim() : ''
     if (!code) {
-      // The one moment a code is needed and none came: a host that sends its code does it here.
+      // The one moment a code is needed and none came: a host that sends its code does it here, at most CODE_SENDS
+      // times in TRIES_MINUTES. Past that nothing is sent, and the answer is the same needsCode, so a code sent a
+      // moment ago can still be typed.
       if (typeof stepUp.challenge === 'function') {
-        try {
-          await unmarked(req, () => stepUp.challenge!({ req, user: target!, ...ctx }))
-        } catch (error) {
-          req.payload.logger.error({ msg: `Hats: stepUp.challenge failed (${safeName(error)})` })
-          refuse('Switching didn’t work. Try again.', 500, 'failed')
+        const sent = await tries.add(SEND)
+        if (sent.total > CODE_SENDS) {
+          await tries.drop(sent.id)
+          req.payload.logger.info({ msg: 'Hats: a step-up code was asked for too often; none was sent this time' })
+        } else {
+          try {
+            await unmarked(req, () => stepUp.challenge!({ req, user: target!, ...ctx }))
+          } catch (error) {
+            // A send that failed isn't counted.
+            await tries.drop(sent.id).catch(() => undefined)
+            req.payload.logger.error({ msg: `Hats: stepUp.challenge failed (${safeName(error)})` })
+            refuse('Switching didn’t work. Try again.', 500, 'failed')
+          }
         }
       }
       return { ok: false, status: 401, reason: 'needsCode', message: 'Enter a code from that account’s authenticator app.' }
     }
+    // Counted before the check, so tries that arrive together can't all pass the count before any is written.
+    const tried = await tries.add(TRY)
+    if (tried.total > CODE_TRIES) {
+      await tries.drop(tried.id)
+      refuse(TOO_MANY_CODES, 429, 'tooMany')
+    }
     if (!(await exactlyTrue(() => stepUp.verify({ req, user: target!, code, ...ctx })))) refuse('That code didn’t work. Try a new one.', 403, 'wrongCode')
+    await tries.clear(TRY)
     const key = memoryKey(opts, to, setId, hat!.id)
     if (key !== null) steppedUp[key] = new Date().toISOString()
     gaveCode = true
@@ -546,6 +583,7 @@ const requestLink: Endpoint = {
   path: '/hats/link',
   method: 'post',
   handler: async (req) => {
+    refuseCrossSite(req, 'Linking', listedOrigins(req))
     await addDataAndFileToRequest(req)
     const result = await runRequestLink(req, (req.data ?? {}) as { email?: unknown })
     if (result.ok) return json(result, 202)
@@ -751,6 +789,7 @@ const unlink: Endpoint = {
   path: '/hats/unlink',
   method: 'post',
   handler: async (req) => {
+    refuseCrossSite(req, 'Unlinking', listedOrigins(req))
     await addDataAndFileToRequest(req)
     const result = await runUnlink(req, (req.data ?? {}) as { account?: unknown })
     if (result.ok) return json(result)
@@ -774,6 +813,7 @@ const decouple: Endpoint = {
   path: '/hats/decouple',
   method: 'post',
   handler: async (req) => {
+    refuseCrossSite(req, 'Dissolving a set', listedOrigins(req))
     await addDataAndFileToRequest(req)
     const result = await runDecouple(req, (req.data ?? {}) as { account?: unknown })
     if (result.ok) return json(result)

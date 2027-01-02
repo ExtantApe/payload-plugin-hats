@@ -74,7 +74,10 @@ export type HatsOptions = {
   stepUp?: {
     /** Whether the account has a second factor set up at all. May look it up (async), since it's often a hidden field. */
     available: (user: HatsUser, ctx: StepUpContext) => boolean | Promise<boolean>
-    /** Check a code for `user`. Resolve true only for a good code. */
+    /**
+     * Check a code for `user`. Resolve true only for a good code. The plugin allows 5 wrong codes per person and account
+     * in 15 minutes before answering `tooMany`; keep your second factor's own limits for its other uses.
+     */
     verify: (args: { req: PayloadRequest; user: HatsUser; code: string } & StepUpContext) => boolean | Promise<boolean>
     /** How long a good code is remembered, in minutes. Default 180 (three hours). */
     rememberMinutes?: number

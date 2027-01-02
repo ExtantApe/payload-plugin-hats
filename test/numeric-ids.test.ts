@@ -73,6 +73,7 @@ async function call(path: string, email: string | null, body: unknown) {
   if (!user) req.user = null
   ;(req as { headers: Headers }).headers = new Headers({ 'content-type': 'application/json' })
   ;(req as { url: string }).url = `https://site.example/api${path}`
+  ;(req as { method: string }).method = 'POST'
   req.data = body as never
   ;(req as unknown as { json: () => Promise<unknown> }).json = async () => body
   const res = await endpoint(path).handler(req)

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { applyHat, cleanupSessions, hats, hatsStateOf, MEMBERS, REQUESTS, SESSIONS, switchSession, type Hat, type HatsEvent, type HatsUser } from '../src/index.js'
 import { asPlugin, hashToken, isDissolving, isInternal, linkWorkSettled, unmarked, withMark, DISSOLVING } from '../src/state.js'
+import { TRY } from '../src/tries.js'
 import type { ResolvedHatsOptions } from '../src/types.js'
 
 /**
@@ -587,6 +588,9 @@ describe('only an exact true from the site’s checks', () => {
       expect(res.status, `verify: ${what}`).toBe(403)
       expect(res.body.data?.reason, `verify: ${what}`).toBe('wrongCode')
       expect((await whoIs(token))!.level, `verify: ${what}`).toBe('member')
+      // Each answer is a wrong code, and more of them than the limit on wrong codes allows: the count starts again
+      // for each, so this test stays about the answers (the limit has its own tests in code-limits.test.ts).
+      await payload.delete({ collection: SESSIONS as never, where: { link: { equals: TRY } }, overrideAccess: true })
     }
     const sid = hatsStateOf(await whoIs(token))!.sid
     const { docs } = await payload.find({ collection: SESSIONS as never, where: { sid: { equals: sid } }, overrideAccess: true })

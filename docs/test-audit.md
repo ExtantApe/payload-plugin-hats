@@ -268,3 +268,10 @@ All in `test/hats.test.ts`, against a real Payload 3.92 on an in-memory MongoDB 
 
 - Gaps added to coverage in `test/pageTheme.test.ts`. The endpoint tests pin the original HTML and cover both palettes, partial palettes, malformed color fallback, the error, refusal and success pages, and response headers.
 - Skipped browser rendering and visual contrast checks. Palette fallback and odd theme values were added after the MFA review found the same gap there.
+
+## 2027-01-01: step-up code limits and same-site checks
+
+- New promises: 5 wrong codes per person and account in 15 minutes, then `tooMany`, a good code included, across a new sign-in and a second server instance; a good code clears the count; tries sent together can't pass the limit; `stepUp.challenge` at most 5 times in the window; link, unlink and decouple refuse a cross-site request.
+- Covered in `test/code-limits.test.ts` (new): each promise above, with two instances on one database, and 15 tries sent at once.
+- Changed: the `verify` answers loop in `test/hats.test.ts` clears the try count between its six answers, since six wrong codes now pass the limit. Each answer is still checked.
+- Gaps skipped: SQLite for the new counts (the rows use fields every adapter already has); a host transaction rolling back around `switchSession` (the rows are written without the request, by design).
